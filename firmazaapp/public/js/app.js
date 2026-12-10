@@ -20,6 +20,42 @@ function escapeHtml(value) {
   }[ch]));
 }
 
+// --- Idioma de la notarización (es | en) -------------------------------------
+// Decide el idioma de estas pantallas (los elementos con data-en y las
+// clases l-es / l-en), del correo de Proof y de la nota para el notario. Solo
+// cambia a inglés si el firmante lo elige o llega desde /en (?lang=en): no se
+// adivina por el idioma del navegador, porque muchos clientes hispanohablantes
+// tienen el celular en inglés.
+let uiLang = new URLSearchParams(location.search).get('lang') === 'en' ? 'en' : 'es';
+const t = (es, en) => (uiLang === 'en' ? en : es);
+function applyUiLanguage(lang) {
+  uiLang = lang === 'en' ? 'en' : 'es';
+  document.body.classList.toggle('lang-en', uiLang === 'en');
+  document.documentElement.lang = uiLang;
+  document.querySelectorAll('[data-en]').forEach((el) => {
+    if (el.dataset.es == null) el.dataset.es = el.innerHTML;
+    el.innerHTML = uiLang === 'en' ? el.dataset.en : el.dataset.es;
+  });
+  document.querySelectorAll('.lang-btn').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lang === uiLang)));
+  const pill = document.getElementById('sessionPill');
+  if (pill && pill.classList.contains('live')) pill.textContent = t('Sesión segura', 'Secure session');
+  updateHelpWhatsapp();
+}
+document.querySelectorAll('.lang-btn').forEach((b) => b.addEventListener('click', () => applyUiLanguage(b.dataset.lang)));
+
+// Enlace de WhatsApp de ayuda con un mensaje ya escrito (con el nombre del
+// firmante si ya lo tenemos), para que nos escriba en un toque.
+function updateHelpWhatsapp() {
+  const a = document.getElementById('helpWhatsapp');
+  if (!a) return;
+  const name = (session && session.signerName) || '';
+  const text = t(
+    `Hola, necesito ayuda con mi notarización en Firmaza.${name ? ` Soy ${name}.` : ''}`,
+    `Hi, I need help with my Firmaza notarization.${name ? ` My name is ${name}.` : ''}`
+  );
+  a.href = `https://wa.me/18163809868?text=${encodeURIComponent(text)}`;
+}
+
 function showStep(n) {
   step = n;
   panels.forEach((p) => (p.style.display = Number(p.dataset.step) === n ? '' : 'none'));
@@ -60,6 +96,7 @@ async function ensureSession() {
   fillNameFields(session);
   if (session.email) $('#signerEmail').value = session.email;
   fillPhoneField(session);
+  applyUiLanguage(uiLang);
 }
 
 // Square regresa al firmante a /app#/pagar-exito/<id> después de un pago
@@ -93,7 +130,7 @@ function clearPendingPayment() {
 // confirma que la sesión quedó activa y protegida.
 function markSessionPillLive() {
   const pill = $('#sessionPill');
-  pill.textContent = 'Sesión segura';
+  pill.textContent = t('Sesión segura', 'Secure session');
   pill.classList.add('live');
 }
 
@@ -104,6 +141,7 @@ async function tryResumeSession(id) {
     const data = await res.json();
     session = data.session;
     markSessionPillLive();
+    applyUiLanguage(session.language === 'en' ? 'en' : 'es');
     // Limpiamos hash y query (?pagado=, y lo que Square agregue) para que un
     // refresh no vuelva a disparar todo esto desde cero.
     history.replaceState(null, '', location.pathname);
@@ -200,7 +238,7 @@ function routeToCurrentStatus() {
       return;
     case 'notarizacion_rechazada':
       showStep(3);
-      $('#callStatus').textContent = 'La notarización no se pudo completar. Te vamos a contactar para ayudarte a terminarla o, si lo prefieres, devolverte tu pago. También puedes escribirnos a contacto@firmaza.com.';
+      $('#callStatus').textContent = t('La notarización no se pudo completar. Te vamos a contactar para ayudarte a terminarla o, si lo prefieres, devolverte tu pago. También puedes escribirnos por WhatsApp al (816) 380-9868 o a contacto@firmaza.com.', 'Your notarization could not be completed. We will contact you to help you finish it or, if you prefer, refund your payment. You can also WhatsApp us at (816) 380-9868 or email contacto@firmaza.com.');
       return;
     case 'en_sesion_con_notario':
       showStep(3);
@@ -233,7 +271,10 @@ fileInput.addEventListener('change', (e) => { if (e.target.files[0]) handleFile(
 
 function handleFile(file) {
   uploadedFile = file;
-  $('#dropzoneText').textContent = `✅ ${file.name} (${(file.size / 1024).toFixed(0)} KB)`;
+  const dz = $('#dropzoneText');
+  // Ya muestra el archivo elegido: que cambiar de idioma no lo borre.
+  delete dz.dataset.en; delete dz.dataset.es;
+  dz.textContent = `✅ ${file.name} (${(file.size / 1024).toFixed(0)} KB)`;
 }
 
 // --- Selector de modo: subir / que Firmaza lo prepare / referido -------------
@@ -487,7 +528,7 @@ $('#toStep1').addEventListener('click', async () => {
     }
     const base64 = await fileToBase64(uploadedFile);
     try {
-      await api('/upload', 'POST', { filename: uploadedFile.name, base64, signerName: name, signerNameParts: nameParts, email, phone, phoneCountry });
+      await api('/upload', 'POST', { filename: uploadedFile.name, base64, signerName: name, signerNameParts: nameParts, email, phone, phoneCountry, language: uiLang });
     } catch (e) { showFormError('No se pudo subir tu documento: ' + e.message); return; }
     showStep(1);
     loadIdvMode();
@@ -517,7 +558,7 @@ $('#toStep1').addEventListener('click', async () => {
     }
     const releaseBtn = setPreparingState();
     try {
-      const { session: updated } = await api('/prepare-document', 'POST', { mode: 'template', templateId: selectedTemplateId, values, signerName: name, signerNameParts: nameParts, email, phone, phoneCountry });
+      const { session: updated } = await api('/prepare-document', 'POST', { mode: 'template', templateId: selectedTemplateId, values, signerName: name, signerNameParts: nameParts, email, phone, phoneCountry, language: uiLang });
       session = updated;
     } catch (e) { showFormError('No se pudo generar el documento: ' + e.message); return; }
     finally { releaseBtn(); }
@@ -533,7 +574,7 @@ $('#toStep1').addEventListener('click', async () => {
     }
     const releaseBtn = setPreparingState();
     try {
-      const { session: updated } = await api('/prepare-document', 'POST', { mode: 'custom', titulo, cuerpo, lugar, signerName: name, signerNameParts: nameParts, email, phone, phoneCountry });
+      const { session: updated } = await api('/prepare-document', 'POST', { mode: 'custom', titulo, cuerpo, lugar, signerName: name, signerNameParts: nameParts, email, phone, phoneCountry, language: uiLang });
       session = updated;
     } catch (e) { showFormError('No se pudo generar el documento: ' + e.message); return; }
     finally { releaseBtn(); }
@@ -722,8 +763,13 @@ async function applyReuseIfRequested() {
 // notarización completa (que si usa Proof.com de verdad cuando está
 // configurado).
 async function loadIdvMode() {
-  $('#idvNote').textContent =
-    'La verificación formal de tu identidad ocurre en video, en vivo, con el notario que te atienda: comparará tu identificación con tu rostro y puede hacerte preguntas de verificación. Este paso solo prepara esa sesión.';
+  // Ya no hay nota que cargar: el paso 2 explica en el HTML qué va a pedir
+  // Proof.com (ver app.html). Se deja la función porque otras partes la llaman.
+  const sel = $('#idType');
+  if (sel && !sel.dataset.bound) {
+    sel.dataset.bound = '1';
+    sel.addEventListener('change', () => { $('#idOtherWarn').style.display = sel.value === 'Otra' ? '' : 'none'; });
+  }
 }
 
 // Informa si el pago va a ser un cargo real con Square o una simulación —
@@ -745,17 +791,23 @@ async function loadPaymentMode() {
 const paymentModeReady = loadPaymentMode();
 
 $('#toStep2').addEventListener('click', async () => {
+  clearErrors();
   const fullName = session.signerName;
   const idType = $('#idType').value;
-  const idNumber = $('#idNumber').value.trim();
-  const dob = $('#dob').value;
-  if (!idNumber || !dob) return alert('Completa tus datos de identificación.');
-  const { session: updated } = await api('/verify', 'POST', { fullName, idType, idNumber, dob });
+  if (!$('#idReady').checked) {
+    markFieldError('#fieldIdReady', '#errIdReady', t('Confirma que tienes tu identificación física y vigente a la mano.', 'Please confirm you have your physical, unexpired ID with you.'));
+    scrollToFirstError();
+    return;
+  }
+  let updated;
+  try {
+    ({ session: updated } = await api('/verify', 'POST', { fullName, idType, checklistConfirmed: true }));
+  } catch (e) { alert(e.message); return; }
   session = updated;
   await paymentModeReady;
   $('#paymentNote').textContent = paymentMode?.demo
-    ? 'Pago en modo de prueba (no se realizará ningún cargo real).'
-    : 'Pago procesado de forma segura con Square.';
+    ? t('Pago en modo de prueba (no se realizará ningún cargo real).', 'Test payment mode (no real charge will be made).')
+    : t('Pago procesado de forma segura con Square.', 'Payment securely processed by Square.');
   renderPriceSummary();
   showStep(2);
 });
@@ -914,20 +966,30 @@ async function startNotarization() {
 function showProofHandoff() {
   document.querySelector('.video-wrap').style.display = 'none';
   $('#toStep4').style.display = 'none';
-  // Muestra la guía para pedir un notario hispanohablante en Proof
-  const esGuide = $('#spanishGuide'); if (esGuide) esGuide.style.display = '';
+  // Guía en el idioma del firmante: cómo pedir notario hispanohablante (es)
+  // o los pasos en inglés (en). La ayuda por WhatsApp se ve en ambos casos.
+  const esGuide = $('#spanishGuide');
+  const enGuide = $('#englishGuide');
+  const guide = uiLang === 'en' ? enGuide : esGuide;
+  if (guide) guide.style.display = '';
+  const helpBox = $('#helpBox'); if (helpBox) { helpBox.style.display = ''; updateHelpWhatsapp(); }
   const esCallout = $('#spanishCallout'); if (esCallout) esCallout.style.display = '';
   const step3Help = $('#step3Help'); if (step3Help) {
-    step3Help.textContent = 'Revisa tu correo (y la carpeta de spam). Cuando entres a la reunión de Proof te pedirá permiso para usar tu cámara y micrófono: acéptalo.';
+    step3Help.textContent = t(
+      'Revisa tu correo (y la carpeta de spam). Cuando entres a la reunión de Proof te pedirá permiso para usar tu cámara y micrófono: acéptalo.',
+      'Check your email (and spam folder). When you join the Proof meeting, it will ask to use your camera and microphone: allow it.'
+    );
     step3Help.classList.add('fz-tip');
-    if (esGuide) esGuide.after(step3Help);
+    if (guide) guide.after(step3Help);
   }
   // El estado va dentro del aviso verde de "Pago recibido"
   const slot = $('#proofStatusSlot'); if (slot) slot.appendChild($('#callStatus'));
   const callWrap = $('#callStatusWrap'); if (callWrap) callWrap.style.display = 'none';
   $('#callStatus').classList.remove('live');
-  $('#callStatus').textContent =
-    `Te enviamos un correo a ${session.email} (y SMS si dejaste teléfono) con el enlace para tu videollamada con el notario. Puedes dejar esta pestaña abierta: se actualizará sola.`;
+  $('#callStatus').textContent = t(
+    `Te enviamos un correo a ${session.email} (y SMS si dejaste teléfono) con el enlace para tu videollamada con el notario. Puedes dejar esta pestaña abierta: se actualizará sola.`,
+    `We sent an email to ${session.email} (and a text if you left your phone) with the link for your video call with the notary. You can leave this tab open: it updates by itself.`
+  );
   pollProofStatus();
 }
 
@@ -943,13 +1005,16 @@ async function pollProofStatus() {
     }
     if (session.status === 'notarizacion_rechazada') {
       const wait = $('#proofWait'); if (wait) wait.style.display = 'none';
-      $('#callStatus').textContent = 'La notarización no se pudo completar. Te vamos a contactar para ayudarte a terminarla o, si lo prefieres, devolverte tu pago. También puedes escribirnos a contacto@firmaza.com.';
+      $('#callStatus').textContent = t('La notarización no se pudo completar. Te vamos a contactar para ayudarte a terminarla o, si lo prefieres, devolverte tu pago. También puedes escribirnos por WhatsApp al (816) 380-9868 o a contacto@firmaza.com.', 'Your notarization could not be completed. We will contact you to help you finish it or, if you prefer, refund your payment. You can also WhatsApp us at (816) 380-9868 or email contacto@firmaza.com.');
       return;
     }
     if (session.status === 'intento_fallido') {
       // Proof lo marca como "Attempted": puede volver a entrar con el mismo
       // enlace — seguimos consultando por si lo completa.
-      $('#callStatus').textContent = 'Tu videollamada con el notario no se terminó. Vuelve a entrar con el botón "Sign document now" del mismo correo de Proof y, antes de iniciar, pulsa "Comunícate con un notario hispanohablante". Te vamos a escribir para ayudarte.';
+      $('#callStatus').textContent = t(
+        'Tu videollamada con el notario no se terminó. Vuelve a entrar con el botón "Sign document now" del mismo correo de Proof y, antes de iniciar, pulsa "Comunícate con un notario hispanohablante". Te vamos a escribir para ayudarte.',
+        'Your video call with the notary was not completed. Go back in with the "Sign document now" button in the same Proof email. We will reach out to help you.'
+      );
     }
   } catch (e) { /* seguimos intentando en el siguiente ciclo */ }
   setTimeout(pollProofStatus, 5000);

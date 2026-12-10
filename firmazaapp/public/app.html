@@ -32,44 +32,55 @@
 
   <!-- Paso 0: datos + documento -->
   <div class="card step-panel" data-step="0">
-    <h2>1. Tu documento</h2>
+    <h2 data-en="1. Your document">1. Tu documento</h2>
+
+    <!-- Idioma de la notarización: decide el idioma del correo de Proof, la
+         nota para el notario y estas pantallas (ver applyUiLanguage en js/app.js). -->
+    <div class="lang-pick" role="group" aria-label="Idioma / Language">
+      <span class="lang-pick-label">Idioma de tu notarización · <span lang="en">Notarization language</span></span>
+      <span class="lang-pick-btns">
+        <button type="button" class="lang-btn" data-lang="es" aria-pressed="true">Español</button>
+        <button type="button" class="lang-btn" data-lang="en" aria-pressed="false" lang="en">English</button>
+      </span>
+    </div>
+    <div class="note-box l-en" lang="en">Your notary session and our emails will be in <strong>English</strong>. Need help at any step? Text, call or WhatsApp us at <a href="https://wa.me/18163809868" target="_blank" rel="noopener">(816) 380-9868</a> or email <a href="mailto:contacto@firmaza.com">contacto@firmaza.com</a>.</div>
 
     <!-- Elegir/preparar el documento -->
     <div id="docChooser">
       <div class="disclaimer-box" id="reuseNotice" style="display:none">↻ Estás reutilizando un documento que preparaste antes. Revisa los datos de abajo y actualiza lo que haya cambiado antes de continuar.</div>
-      <p class="help">¿Ya tienes tu documento listo, o quieres que te ayudemos a prepararlo?</p>
+      <p class="help" data-en="Is your document ready, or would you like help preparing it?">¿Ya tienes tu documento listo, o quieres que te ayudemos a prepararlo?</p>
 
       <div class="mode-tabs">
-        <button type="button" class="mode-tab active" data-mode="upload"><span class="em">📄</span>Ya lo tengo listo</button>
-        <button type="button" class="mode-tab" data-mode="prepare"><span class="em">📝</span>Ayúdenme a prepararlo</button>
-        <button type="button" class="mode-tab" data-mode="referral"><span class="em">🤝</span>Es algo más personalizado</button>
+        <button type="button" class="mode-tab active" data-mode="upload" data-en='<span class="em">📄</span>My document is ready'><span class="em">📄</span>Ya lo tengo listo</button>
+        <button type="button" class="mode-tab" data-mode="prepare" data-en='<span class="em">📝</span>Help me prepare it (Spanish templates)'><span class="em">📝</span>Ayúdenme a prepararlo</button>
+        <button type="button" class="mode-tab" data-mode="referral" data-en='<span class="em">🤝</span>It is something more custom'><span class="em">🤝</span>Es algo más personalizado</button>
       </div>
 
-      <p class="help">Escribe tu nombre exactamente como aparece en tu identificación.</p>
+      <p class="help" data-en="Type your name exactly as it appears on your ID.">Escribe tu nombre exactamente como aparece en tu identificación.</p>
       <div class="name-row">
         <div class="field" id="fieldSignerFirst">
-          <label for="signerFirst">Nombre</label>
+          <label for="signerFirst" data-en="First name">Nombre</label>
           <input type="text" id="signerFirst" maxlength="30" autocomplete="given-name">
           <span class="field-error" id="errSignerFirst"></span>
         </div>
         <div class="field" id="fieldSignerMiddle">
-          <label for="signerMiddle">Segundo nombre (opcional)</label>
+          <label for="signerMiddle" data-en="Middle name (optional)">Segundo nombre (opcional)</label>
           <input type="text" id="signerMiddle" maxlength="30" autocomplete="additional-name">
           <span class="field-error" id="errSignerMiddle"></span>
         </div>
         <div class="field" id="fieldSignerLast">
-          <label for="signerLast">Apellidos</label>
+          <label for="signerLast" data-en="Last name(s)">Apellidos</label>
           <input type="text" id="signerLast" maxlength="30" autocomplete="family-name">
           <span class="field-error" id="errSignerLast"></span>
         </div>
       </div>
       <div class="field" id="fieldSignerEmail">
-        <label>Correo electrónico</label>
+        <label data-en="Email">Correo electrónico</label>
         <input type="email" id="signerEmail" placeholder="tucorreo@ejemplo.com">
         <span class="field-error" id="errSignerEmail"></span>
       </div>
       <div class="field" id="fieldSignerPhone">
-        <label for="signerPhone">Teléfono / WhatsApp</label>
+        <label for="signerPhone" data-en="Phone / WhatsApp">Teléfono / WhatsApp</label>
         <div class="phone-row">
           <select id="signerPhoneCountry" aria-label="País del teléfono">
             <option value="1">+1 EE.UU. / PR</option>
@@ -94,15 +105,15 @@
           </select>
           <input type="tel" id="signerPhone" inputmode="tel" autocomplete="tel-national" maxlength="25" placeholder="816 555 1234">
         </div>
-        <span class="hint">Solo te escribimos si hay algún problema con tu notarización.</span>
+        <span class="hint" data-en="We only contact you if something goes wrong with your notarization.">Solo te escribimos si hay algún problema con tu notarización.</span>
         <span class="field-error" id="errSignerPhone"></span>
       </div>
 
       <!-- Modo: subir mi propio documento -->
       <div id="modeUpload">
-        <p class="help">Acepta PDF, DOC o DOCX. Este archivo solo lo verá tu notario durante la sesión.</p>
+        <p class="help" data-en="PDF, DOC or DOCX. Only your notary will see this file during the session.">Acepta PDF, DOC o DOCX. Este archivo solo lo verá tu notario durante la sesión.</p>
         <div class="dropzone" id="dropzone">
-          <div id="dropzoneText">📄 Arrastra tu documento aquí o haz clic para elegir un archivo</div>
+          <div id="dropzoneText" data-en="📄 Drag your document here or click to choose a file">📄 Arrastra tu documento aquí o haz clic para elegir un archivo</div>
           <input type="file" id="fileInput" accept=".pdf,.doc,.docx" style="display:none">
         </div>
         <span class="field-error" id="errDropzone"></span>
@@ -172,7 +183,7 @@
 
       <div class="error-banner" id="formError" style="display:none"></div>
       <br>
-      <button class="btn btn-primary btn-block btn-lg" id="toStep1">Continuar</button>
+      <button class="btn btn-primary btn-block btn-lg" id="toStep1" data-en="Continue">Continuar</button>
     </div>
 
     <!-- Vista previa del documento que Firmaza generó -->
@@ -194,47 +205,75 @@
 
   <!-- Paso 1: verificación de identidad -->
   <div class="card step-panel" data-step="1" style="display:none">
-    <h2>2. Verifica tu identidad</h2>
-    <p class="help">Este paso ayuda a prevenir fraude. Guardamos solo tu nombre, tipo de identificación y los últimos dígitos de tu número — nunca el número completo ni tu fecha de nacimiento.</p>
-    <div class="row2">
-      <div class="field"><label>Tipo de identificación</label>
-        <select id="idType"><option>Licencia de conducir</option><option>Pasaporte</option><option>ID estatal</option><option>Matrícula consular</option></select>
-      </div>
-      <div class="field"><label>Número de identificación</label><input type="text" id="idNumber" placeholder="•••• 1234"></div>
+    <h2 data-en="2. Get ready to verify your identity">2. Prepárate para verificar tu identidad</h2>
+    <!-- Antes aquí se pedían número de ID y fecha de nacimiento en un paso que
+         no verificaba nada (la verificación real la hace Proof.com) — eso
+         confundía. Ahora este paso explica ANTES de pagar qué va a necesitar. -->
+    <p class="help l-es">La verificación oficial la hace <strong>Proof.com</strong>, nuestro proveedor de notarización, justo antes de tu videollamada. Toma unos 5 a 10 minutos y sus pantallas están en inglés. Vas a necesitar:</p>
+    <p class="help l-en" lang="en">The official ID verification is done by <strong>Proof.com</strong>, our notarization provider, right before your video call. It takes about 5–10 minutes. You will need:</p>
+    <ul class="ready-list l-es">
+      <li><span aria-hidden="true">🪪</span><span>Tu identificación <strong>física y vigente</strong>: licencia de conducir, ID estatal, pasaporte (también de otro país) o green card. No sirven fotocopias, fotos guardadas ni la ID digital del celular.</span></li>
+      <li><span aria-hidden="true">🔢</span><span>Tu <strong>Social Security o ITIN</strong> para unas preguntas de seguridad. ¿No tienes? En Proof marca <strong>"I don't have an SSN or ITIN"</strong> y verifica con fotos de tu ID y una selfie.</span></li>
+      <li><span aria-hidden="true">📱</span><span>Celular o computadora con cámara, <strong>buena luz</strong> y buena conexión. Para la foto de tu ID: sin reflejos y con las 4 esquinas visibles.</span></li>
+      <li><span aria-hidden="true">💬</span><span>Si algo falla, escríbenos por <a href="https://wa.me/18163809868" target="_blank" rel="noopener">WhatsApp al (816) 380-9868</a>: te ayudamos y puedes volver a intentarlo sin costo extra.</span></li>
+    </ul>
+    <ul class="ready-list l-en" lang="en">
+      <li><span aria-hidden="true">🪪</span><span>A <strong>physical, unexpired</strong> government photo ID: driver's license, state ID, passport (US or foreign) or green card. Photocopies, saved photos and phone wallet IDs are not accepted.</span></li>
+      <li><span aria-hidden="true">🔢</span><span>Your <strong>Social Security number or ITIN</strong> for a few identity questions. Don't have one? In Proof, check <strong>"I don't have an SSN or ITIN"</strong> and verify with photos of your ID and a selfie.</span></li>
+      <li><span aria-hidden="true">📱</span><span>A phone or computer with a camera, <strong>good lighting</strong> and a stable connection. For your ID photo: no glare, all four corners in the frame.</span></li>
+      <li><span aria-hidden="true">💬</span><span>If anything goes wrong, text, call or <a href="https://wa.me/18163809868" target="_blank" rel="noopener">WhatsApp us at (816) 380-9868</a>. We'll help you, and you can try again at no extra cost.</span></li>
+    </ul>
+    <div class="field">
+      <label for="idType" data-en="Which ID will you use?">¿Qué identificación vas a usar?</label>
+      <select id="idType">
+        <option value="Licencia de conducir" data-en="Driver's license">Licencia de conducir</option>
+        <option value="ID estatal" data-en="State ID">ID estatal</option>
+        <option value="Pasaporte de EE.UU." data-en="US passport">Pasaporte de EE.UU.</option>
+        <option value="Pasaporte de otro país" data-en="Foreign passport">Pasaporte de otro país</option>
+        <option value="Green card" data-en="Green card (permanent resident card)">Green card (residencia permanente)</option>
+        <option value="Otra" data-en="Other / not sure">Otra / no estoy seguro</option>
+      </select>
     </div>
-    <div class="field"><label>Fecha de nacimiento</label><input type="date" id="dob"></div>
-    <div class="note-box" id="idvNote">Cargando…</div>
-    <br>
-    <button class="btn btn-primary btn-block btn-lg" id="toStep2">Continuar a pago</button>
+    <div class="note-box" id="idOtherWarn" style="display:none">
+      <span class="l-es">Proof solo acepta identificaciones con foto emitidas por un gobierno, como las de arriba. La matrícula consular no está en su lista: si tienes pasaporte, usa tu pasaporte. Si no estás seguro, <a href="https://wa.me/18163809868" target="_blank" rel="noopener">escríbenos por WhatsApp</a> antes de pagar.</span>
+      <span class="l-en" lang="en">Proof only accepts government-issued photo IDs like the ones above. If you're not sure yours works, <a href="https://wa.me/18163809868" target="_blank" rel="noopener">message us on WhatsApp</a> before paying.</span>
+    </div>
+    <div class="field" id="fieldIdReady">
+      <label class="check-row"><input type="checkbox" id="idReady"> <span data-en="I have this ID with me, physical and unexpired.">Tengo esa identificación conmigo, física y vigente.</span></label>
+      <span class="field-error" id="errIdReady"></span>
+    </div>
+    <button class="btn btn-primary btn-block btn-lg" id="toStep2" data-en="Continue to payment">Continuar a pago</button>
   </div>
 
   <!-- Paso 2: pago -->
   <div class="card step-panel" data-step="2" style="display:none">
-    <h2>3. Confirma tu pago</h2>
-    <div class="summary-row"><span>Notarización online</span><strong>$39.00</strong></div>
+    <h2 data-en="3. Confirm your payment">3. Confirma tu pago</h2>
+    <div class="summary-row"><span data-en="Online notarization">Notarización online</span><strong>$39.00</strong></div>
     <!-- Firmante(s) adicional(es): ver renderPriceSummary() en js/app.js -->
     <div id="extraSignerRows"></div>
     <!-- Descuento por código de referido: ver renderPriceSummary() en js/app.js -->
     <div id="discountRow"></div>
     <div class="summary-row"><span>Total</span><strong id="totalAmount">$39.00</strong></div>
+    <p class="help l-es" style="margin-top:8px">En tu estado de cuenta y en el recibo de Square el cobro aparece a nombre de <strong>Richie Tax LLC</strong>, la empresa que procesa los pagos de Firmaza.</p>
+    <p class="help l-en" lang="en" style="margin-top:8px">Your card statement and Square receipt show the charge as <strong>Richie Tax LLC</strong>, the company that processes payments for Firmaza.</p>
     <div class="field coupon-field" style="margin-top:16px">
-      <label for="couponCode">¿Te recomendó alguien? Código de descuento</label>
+      <label for="couponCode" data-en="Referred by someone? Discount code">¿Te recomendó alguien? Código de descuento</label>
       <div class="coupon-row">
         <input type="text" id="couponCode" autocomplete="off" autocapitalize="characters" maxlength="20" placeholder="Ej. MARIA5">
-        <button type="button" class="btn btn-outline" id="applyCoupon">Aplicar</button>
+        <button type="button" class="btn btn-outline" id="applyCoupon" data-en="Apply">Aplicar</button>
       </div>
-      <span class="hint">Con el código de quien te recomendó recibes $5 de descuento.</span>
+      <span class="hint" data-en="With the code of the person who referred you, you get $5 off.">Con el código de quien te recomendó recibes $5 de descuento.</span>
       <div class="coupon-msg" id="couponMsg" role="status" aria-live="polite"></div>
     </div>
     <p class="help" id="paymentNote"></p>
     <br>
-    <button class="btn btn-primary btn-block btn-lg" id="toStep3">Pagar y continuar</button>
+    <button class="btn btn-primary btn-block btn-lg" id="toStep3" data-en="Pay and continue">Pagar y continuar</button>
   </div>
 
   <!-- Paso 3: video con notario -->
   <div class="card step-panel" data-step="3" style="display:none">
-    <h2>4. Conéctate con tu notario</h2>
-    <div class="fz-status" id="spanishCallout" role="status" style="display:none"><div class="fz-check" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg></div><div class="fz-status-body"><strong class="fz-status-title">¡Pago recibido! Ya casi terminas</strong><div id="proofStatusSlot"></div><div class="fz-wait" id="proofWait"><span class="fz-dot"></span>Esperando que entres a la reunión</div></div></div>
+    <h2 data-en="4. Connect with your notary">4. Conéctate con tu notario</h2>
+    <div class="fz-status" id="spanishCallout" role="status" style="display:none"><div class="fz-check" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg></div><div class="fz-status-body"><strong class="fz-status-title" data-en="Payment received! You're almost done">¡Pago recibido! Ya casi terminas</strong><div id="proofStatusSlot"></div><div class="fz-wait" id="proofWait"><span class="fz-dot"></span><span data-en="Waiting for you to join the meeting">Esperando que entres a la reunión</span></div></div></div>
     <p class="help" id="step3Help">Te estamos conectando con un notario disponible. Permite el acceso a tu cámara y micrófono.</p>
     <div class="video-wrap">
       <div><video id="localVideo" autoplay muted playsinline></video><div class="center" style="font-size:12px;color:var(--gray);margin-top:4px">Tú</div></div>
@@ -242,6 +281,19 @@
     </div>
     <div class="center" id="callStatusWrap" style="margin-top:16px"><span class="status-pill" id="callStatus">Conectando…</span></div>
     <section class="es-guide" id="spanishGuide" style="display:none" aria-labelledby="esGuideTitle"><h3 id="esGuideTitle"><span class="fz-badge">Importante</span>Pide un notario que hable español</h3><p class="es-guide-lead">Proof atiende en inglés por defecto. Para que te atienda alguien en español, haz esto en la pantalla de la reunión, <strong>antes de empezar</strong>:</p><ol class="es-steps"><li>Abre el correo de Proof, pulsa el botón naranja <strong>Sign document now</strong> (Firmar documento ahora) y verifica tu identidad.</li><li>Llegarás a una pantalla que dice <strong>"Ready to meet?"</strong> (¿Listo para la reunión?). <strong>No pulses "Start meeting"</strong> (Iniciar reunión). Pulsa el enlace azul que está debajo: <strong>"Comunícate con un notario hispanohablante"</strong>.</li><li>Proof te conecta con el siguiente notario que hable español. Si hay espera, quédate en la pantalla: es normal.</li></ol><p class="es-mock-label">Así se ve la pantalla de Proof</p><div class="es-mock" role="img" aria-label="Así se ve la pantalla de Proof: el botón Start meeting (Iniciar reunión), que no debes pulsar, y, debajo, el enlace azul Comunícate con un notario hispanohablante, que es el que debes pulsar."><div class="es-mock-video" aria-hidden="true">Tu cámara</div><div class="es-mock-panel" aria-hidden="true"><div class="es-mock-title">Ready to meet? <span class="es-mock-es">¿Listo para la reunión?</span></div><div class="es-mock-sub">Connect with a notary. <span class="es-mock-es">Conéctate con un notario.</span></div><div class="es-mock-btn">Start meeting <span class="es-mock-es">Iniciar reunión</span><span class="es-mock-no">&#10005; No pulses este botón</span></div><div class="es-mock-link">Comunícate con un notario hispanohablante</div><div class="es-mock-tag">&#9650; Pulsa aquí</div></div></div><p class="es-guide-note">¿Te tocó un notario que solo habla inglés? Dile que necesitas un notario en español, pídele que cierre la sesión y vuelve a pedir uno con ese mismo enlace. Si en ese momento no hay un notario hispanohablante libre, la espera puede ser más larga.</p></section>
+    <!-- Guía en inglés (firmante que eligió English) y ayuda visible en ambos
+         idiomas: antes, después de pagar no había a quién pedir ayuda. -->
+    <section class="es-guide" id="englishGuide" style="display:none" lang="en" aria-labelledby="enGuideTitle"><h3 id="enGuideTitle"><span class="fz-badge">Next steps</span>Finish in the Proof email</h3><ol class="es-steps"><li>Open the email from Proof (check spam too) and click the orange <strong>Sign document now</strong> button.</li><li>Verify your identity: a few questions (SSN or ITIN; if you don't have one, check <strong>"I don't have an SSN or ITIN"</strong>) and photos of your ID.</li><li>On the <strong>"Ready to meet?"</strong> screen, click <strong>Start meeting</strong>. A notary joins you by video and you sign together.</li></ol></section>
+    <section class="help-box" id="helpBox" style="display:none">
+      <h3 data-en="Something not working?">¿Algo no funciona?</h3>
+      <p class="l-es">Si la foto de tu ID no pasa: usa buena luz, evita reflejos y que se vean las 4 esquinas (tiene que ser la ID física, no una foto). Si fallan las preguntas, revisa que tu nombre y dirección coincidan con tu historial. Puedes intentarlo de nuevo sin costo extra.</p>
+      <p class="l-en" lang="en">If your ID photo isn't accepted: use good lighting, avoid glare and keep all four corners in the frame (it must be the physical ID, not a photo). If the questions fail, make sure your name and address match your records. You can try again at no extra cost.</p>
+      <div class="help-actions">
+        <a class="btn btn-primary" id="helpWhatsapp" href="https://wa.me/18163809868" target="_blank" rel="noopener" data-en="Message us on WhatsApp">Escríbenos por WhatsApp</a>
+        <a class="btn btn-outline" href="tel:+18163809868" data-en="Call (816) 380-9868">Llamar al (816) 380-9868</a>
+      </div>
+      <p class="help" style="margin-top:8px">contacto@firmaza.com</p>
+    </section>
     <br>
     <button class="btn btn-primary btn-block btn-lg" id="toStep4">El notario verificó mi identidad — Firmar ahora</button>
   </div>

@@ -70,19 +70,53 @@ async function proofFetch(url, { apiKey, method = 'GET', body } = {}) {
           // si no era JSON válido) para poder diagnosticar de verdad.
           const detail = json?.message || json?.error || json?.errors?.[0]?.message
             || (json ? JSON.stringify(json) : null) || rawText || `HTTP ${resp.status}`;
-          throw new Error(`Proof.com: ${detail}`);
+          const err = new Error(`Proof.com: ${detail}`);
+          err.status = resp.status; // para saber si Proof RECHAZÓ (4xx) y nada se creó
+          throw err;
     }
     return json;
 }
 
-// Proof coloca el botón naranja "Sign document now" ARRIBA del mensaje, así que
-// el texto no debe decir "botón de abajo"; el resto de la plantilla de Proof es solo en inglés.
-const DEFAULT_SIGNER_MESSAGE =
-  '**IMPORTANTE — PARA QUE TE ATIENDA UN NOTARIO QUE HABLE ESPAÑOL:** cuando entres a la reunión, en la pantalla "Ready to meet?" (¿Listo para la reunión?) y ANTES de iniciar, pulsa el enlace **"Comunícate con un notario hispanohablante"**. NO pulses "Start meeting" (Iniciar reunión) primero: si lo haces, es posible que te toque un notario que solo habla inglés. ' +
-  'Si te toca uno que solo habla inglés, pídele que cierre la sesión, vuelve a la pantalla de inicio y pulsa de nuevo "Comunícate con un notario hispanohablante".\n\n' +
-  'Tu documento está listo para notarizar. Para empezar, pulsa el botón naranja "Sign document now" (Firmar documento ahora) que aparece ARRIBA, al inicio de este correo (ese botón y las secciones en inglés de más abajo las genera Proof.com, nuestro proveedor de notarización).\n\n' +
-  'Ten a la mano: tu identificación con foto vigente (licencia de conducir o pasaporte), los últimos 4 dígitos de tu Social Security o ITIN si tienes, y un dispositivo con cámara y micrófono (Chrome, Safari o Firefox) con buena conexión a internet. ' +
-  'Por seguridad, no reenvíes este correo.';
+// Número de ayuda (WhatsApp / llamadas / textos) que se le muestra al
+// firmante en el correo de Proof y en /app. Por defecto el de la oficina.
+const SUPPORT_PHONE_DISPLAY = process.env.SUPPORT_PHONE_DISPLAY || '(816) 380-9868';
+
+// Proof coloca el botón naranja "Sign document now" ARRIBA del mensaje, así
+// que el texto no debe decir "botón de abajo"; el resto de la plantilla de
+// Proof es solo en inglés (la API no tiene idioma — ver README).
+//
+// Lección del caso de dic 2026 (un firmante que habla inglés recibió todo en
+// español y se atoró 10 horas en la verificación de identidad sin saber a
+// quién pedir ayuda): el mensaje va en el idioma del firmante, explica ANTES
+// qué va a necesitar para la verificación y deja visible cómo pedir ayuda.
+const SIGNER_MESSAGES = {
+  es: {
+    subject: (first) => `${first || 'Hola'}, tu documento de Firmaza está listo para notarizar`,
+    body:
+      '**Para empezar:** pulsa el botón naranja **"Sign document now"** (Firmar documento ahora) que aparece ARRIBA de este mensaje. Esa parte del correo y las pantallas de Proof.com (nuestro proveedor de notarización) están en inglés.\n\n' +
+      '**Ten a la mano antes de empezar:**\n' +
+      '- Tu identificación **física y vigente**: licencia de conducir, ID estatal, pasaporte (también de otro país) o green card. No sirven fotocopias ni fotos guardadas.\n' +
+      '- Tu número de Social Security o ITIN para unas preguntas de seguridad. Si no tienes, marca **"I don\'t have an SSN or ITIN"** y verifica con fotos de tu ID y una selfie.\n' +
+      '- Celular o computadora con cámara y buena conexión. Para la foto de tu ID: buena luz, sin reflejos y con las 4 esquinas visibles.\n\n' +
+      '**Para que te atienda un notario en español:** en la pantalla "Ready to meet?", ANTES de pulsar "Start meeting", pulsa el enlace **"Comunícate con un notario hispanohablante"**.\n\n' +
+      `**¿Algo no funciona?** (la foto de tu ID, las preguntas o la cámara) Escríbenos por WhatsApp o llámanos al **${SUPPORT_PHONE_DISPLAY}**, o a contacto@firmaza.com, y te ayudamos. Puedes volver a intentarlo sin costo extra.\n\n` +
+      'Por seguridad, no reenvíes este correo.',
+    notaryNote: 'Signer prefers SPANISH. Please conduct the session in Spanish or transfer to a Spanish-speaking notary.',
+  },
+  en: {
+    subject: (first) => `${first || 'Hi'}, your Firmaza document is ready to notarize`,
+    body:
+      '**To start:** click the orange **"Sign document now"** button at the top of this email.\n\n' +
+      '**Before you begin, have ready:**\n' +
+      '- A **physical, unexpired** government photo ID: driver\'s license, state ID, passport (US or foreign) or green card. Photocopies and saved photos are not accepted.\n' +
+      '- Your Social Security number or ITIN for a few identity questions. If you don\'t have one, check **"I don\'t have an SSN or ITIN"** and verify with photos of your ID and a selfie.\n' +
+      '- A phone or computer with a camera and a stable connection. For your ID photo: good lighting, no glare, all four corners in the frame.\n\n' +
+      `**Stuck?** If your ID photo, the questions or your camera don't work, text, call or WhatsApp us at **${SUPPORT_PHONE_DISPLAY}**, or email contacto@firmaza.com, and we'll help you. You can try again at no extra cost.\n\n` +
+      'For your security, please do not forward this email.',
+    notaryNote: 'Signer speaks ENGLISH. Conduct the session in English; no Spanish-speaking notary is needed.',
+  },
+};
+const DEFAULT_SIGNER_MESSAGE = SIGNER_MESSAGES.es.body;
 
 /**
  * Crea una transacción de notarización real en Proof.com.
@@ -90,7 +124,7 @@ const DEFAULT_SIGNER_MESSAGE =
  * bluenotary.js / notarycam.js, para que server.js pueda usar su flujo propio
  * (WebRTC) como respaldo mientras no haya credenciales.
  */
-async function createRonSession({ sessionId, signerName, signerNameParts, signerEmail, signerPhone, documentUrl, message, subject, additionalSigners = [] }) {
+async function createRonSession({ sessionId, signerName, signerNameParts, signerEmail, signerPhone, documentUrl, message, subject, language = 'es', additionalSigners = [] }) {
     const apiKey = process.env.PROOF_API_KEY;
     if (!apiKey) return null;
 
@@ -123,15 +157,23 @@ async function createRonSession({ sessionId, signerName, signerNameParts, signer
   // resto de la plantilla (saludo, "How it works", "Signer Checklist", aviso
   // de reenvío y el pie "About Proof") la genera Proof en inglés fijo y no se
   // puede traducir desde la API. Ver README para el detalle de esta limitación.
+  const lang = language === 'en' ? 'en' : 'es';
+  const texts = SIGNER_MESSAGES[lang];
+  const firstName = signer.first_name || (signerName ? signerName.split(/\s+/)[0] : '');
   const body = {
         external_id: sessionId, // para poder emparejar los webhooks con la sesión de Firmaza
         transaction_name: `Firmaza — ${signerName || signerEmail}`,
         transaction_type: 'Notarización remota (RON) — Firmaza',
-        message_subject: subject || `${signerName ? signerName.split(/\s+/)[0] : 'Hola'}, tu documento de Firmaza está listo para notarizar`,
-        message_to_signer: message || DEFAULT_SIGNER_MESSAGE,
+        message_subject: subject || texts.subject(firstName),
+        message_to_signer: message || texts.body,
         config_id: 'notarization',
         signers: [signer, ...extraSigners],
         documents: [{ resource: documentUrl, requirement: 'notarization' }],
+        // Nota para el notario de la red de Proof con el idioma del firmante.
+        // Antes la única nota era la general de la cuenta ("todos los
+        // firmantes de Firmaza hablan español"), que también le llegaba al
+        // notario de un firmante que habla inglés.
+        notary_instructions: [{ notary_note: texts.notaryNote.slice(0, 500) }],
   };
 
   const allowedStates = String(process.env.PROOF_ALLOWED_NOTARY_STATES || '')
@@ -139,12 +181,39 @@ async function createRonSession({ sessionId, signerName, signerNameParts, signer
     if (allowedStates.length) body.allowed_notary_states = allowedStates;
     if (process.env.PROOF_NOTARY_ID) body.notary_id = process.env.PROOF_NOTARY_ID;
 
-  const json = await proofFetch(`${PROOF_BASE_URL}/transactions`, { apiKey, method: 'POST', body });
-    return {
-          transactionId: json.id,
-          status: json.status || 'started',
-          raw: json,
-    };
+  // Si Proof RECHAZA (4xx: nada se creó) un campo opcional, se reintenta sin
+  // él para no detener una notarización ya pagada: la nota al notario (puede
+  // requerir que Proof la habilite en la cuenta) o el teléfono. Nunca se
+  // reintenta ante un timeout o error de red: la transacción podría haberse
+  // creado y se duplicaría.
+  const dropped = [];
+  let json;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      json = await proofFetch(`${PROOF_BASE_URL}/transactions`, { apiKey, method: 'POST', body });
+      break;
+    } catch (err) {
+      const rejected = err.status >= 400 && err.status < 500;
+      if (rejected && body.notary_instructions && (err.status === 403 || /notary_instructions|notary_note/i.test(err.message))) {
+        delete body.notary_instructions;
+        dropped.push('notary_instructions');
+        continue;
+      }
+      if (rejected && /phone/i.test(err.message) && body.signers.some((x) => x.phone_number)) {
+        body.signers = body.signers.map(({ phone_number, ...rest }) => rest);
+        dropped.push('phone');
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!json) throw new Error('Proof.com: no se pudo crear la transacción.');
+  return {
+        transactionId: json.id,
+        status: json.status || 'started',
+        dropped,
+        raw: json,
+  };
 }
 
 /** Consulta el estado actual de una transacción ya creada. */
@@ -186,9 +255,28 @@ async function registerWebhook(webhookUrl, subscriptions) {
                   'transaction.expired',
                   'notary.signer_ready',
                   'transaction.notary.assigned',
+                  // Para avisarle a Firmaza en cuanto un firmante se atora en la
+                  // verificación de identidad (ver server.js).
+                  'transaction.signer.kba_failed',
+                  'transaction.automated_identity_verification_by_idv_service_failed',
                 ],
     };
     return proofFetch(`${PROOF_BASE_URL_V2}/webhooks`, { apiKey, method: 'POST', body });
+}
+
+const WANTED_EVENTS = [
+  'transaction.created', 'transaction.sent_to_signer', 'transaction.meeting.requested',
+  'transaction.meeting.created', 'transaction.meeting.failed', 'transaction.completed',
+  'transaction.released', 'transaction.completed_with_rejections', 'transaction.declined',
+  'transaction.canceled', 'transaction.expired', 'notary.signer_ready', 'transaction.notary.assigned',
+  'transaction.signer.kba_failed', 'transaction.automated_identity_verification_by_idv_service_failed',
+];
+
+// La respuesta de "listar webhooks" puede venir como arreglo o envuelta.
+function webhookList(existing) {
+  if (Array.isArray(existing)) return existing;
+  for (const k of ['data', 'webhooks', 'items', 'results']) if (Array.isArray(existing?.[k])) return existing[k];
+  return [];
 }
 
 /**
@@ -201,7 +289,19 @@ async function ensureWebhook(webhookUrl) {
     if (!apiKey) return { skipped: 'sin PROOF_API_KEY' };
     try {
         const existing = await listWebhooks();
-        if (JSON.stringify(existing || {}).includes(webhookUrl)) return { skipped: 'ya registrado' };
+        if (JSON.stringify(existing || {}).includes(webhookUrl)) {
+            // Ya existe: si le faltan eventos nuevos (p. ej. los de
+            // verificación de identidad), se actualiza con PUT /v2/webhooks/{id}.
+            const hook = webhookList(existing).find((w) => w && w.url === webhookUrl);
+            const subs = hook && (hook.subscriptions || hook.events);
+            if (!hook || !hook.id || !Array.isArray(subs)) return { skipped: 'ya registrado' };
+            const missing = WANTED_EVENTS.filter((e) => !subs.includes(e) && !subs.includes('transaction.*'));
+            if (!missing.length) return { skipped: 'ya registrado' };
+            await proofFetch(`${PROOF_BASE_URL_V2}/webhooks/${encodeURIComponent(hook.id)}`, {
+                apiKey, method: 'PUT', body: { url: webhookUrl, subscriptions: Array.from(new Set([...subs, ...missing])) },
+            });
+            return { updated: true, added: missing };
+        }
         await registerWebhook(webhookUrl);
         return { registered: true };
     } catch (e) {
@@ -227,4 +327,4 @@ function verifyWebhookSignature(rawBody, signatureHeader) {
     }
 }
 
-module.exports = { createRonSession, getTransactionStatus, registerWebhook, listWebhooks, ensureWebhook, verifyWebhookSignature };
+module.exports = { SUPPORT_PHONE_DISPLAY, createRonSession, getTransactionStatus, registerWebhook, listWebhooks, ensureWebhook, verifyWebhookSignature };

@@ -723,6 +723,12 @@ function applySignerPhone(s, body) {
   return null;
 }
 
+// Idioma del firmante para la notarización ('es' | 'en'): decide el idioma
+// del correo de Proof, la nota para el notario y los mensajes de seguimiento.
+function applySignerLanguage(s, body) {
+  if (body.language === 'en' || body.language === 'es') s.language = body.language;
+}
+
 // Tope de longitud por campo para lo que termina convertido en PDF — el
 // límite global de 25MB por request (ver readBody) no evita que un solo
 // campo de texto (p. ej. el cuerpo de una carta personalizada) traiga
@@ -1148,11 +1154,25 @@ const FOLLOW_UP_REASONS = {
   'transaction.canceled': 'La transacción se canceló en Proof. NO se le reembolsó: contáctalo primero y, si hace falta, reembolsa desde el panel.',
   'transaction.expired': 'Venció sin que se conectara con un notario. NO se le reembolsó: contáctalo primero y, si no se puede resolver, reembolsa desde el panel.',
   notarizacion_rechazada: 'La notarización no se completó en Proof.',
+  sin_avance: 'Pagó y lleva más de 30 minutos sin llegar a la videollamada: lo más probable es que esté atorado en la verificación de identidad de Proof. Escríbele ya.',
+  id_fallida: 'Proof no pudo verificar su identidad (preguntas de seguridad o foto de la ID). Escríbele ya para ayudarle.',
 };
 
 // Mensaje listo para mandarle al cliente por WhatsApp desde el aviso o el panel.
 function followUpWhatsappText(s, reasonKey) {
   const first = (s.signerNameParts && s.signerNameParts.first) || String(s.signerName || '').split(/\s+/)[0] || '';
+  if (s.language === 'en') {
+    if (reasonKey === 'intento_fallido') {
+      return `Hi ${first}, this is Ricardo from Firmaza. I saw you joined the video call with the notary but your notarization wasn't completed. What happened? You can go back in with the "Sign document now" button in the Proof email. Happy to walk you through it right now.`;
+    }
+    if (reasonKey === 'sin_avance' || reasonKey === 'id_fallida') {
+      return `Hi ${first}, this is Ricardo from Firmaza. I saw you started your notarization. Are you having trouble with the ID verification? I can help you right now.`;
+    }
+    return `Hi ${first}, this is Ricardo from Firmaza. I saw your notarization couldn't be completed. Can I help you finish it?`;
+  }
+  if (reasonKey === 'sin_avance' || reasonKey === 'id_fallida') {
+    return `Hola ${first} 😊 Soy Ricardo, de Firmaza. Vi que empezaste tu notarización. ¿Tienes algún problema con la verificación de tu identificación? Te ayudo ahorita 🙌`;
+  }
   if (reasonKey === 'intento_fallido') {
     return `Hola ${first} 😊 Soy Ricardo, de Firmaza. Vi que entraste a la videollamada con el notario pero tu notarización no se completó. ¿Qué pasó? Puedes volver a entrar con el mismo correo de Proof y, antes de iniciar, pulsar "Comunícate con un notario hispanohablante". Si quieres, lo hacemos juntos ahorita 🙌`;
   }
@@ -1215,7 +1235,12 @@ async function notifyAdminFollowUp(s, reasonKey) {
 function adminSessionView(s) {
   const fallbackPhone = s.clientPhone ? phoneLib.normalizePhone('1', s.clientPhone).e164 || '' : '';
   const phone = s.phone || fallbackPhone;
-  const reasonKey = s.status === 'intento_fallido' ? 'intento_fallido' : 'notarizacion_rechazada';
+  // Requiere seguimiento: intento fallido, rechazada, o el vigilante / Proof
+  // avisaron que se atoró en la verificación de identidad.
+  const stuck = s.status === 'enviado_a_notario_proof' && !!(s.proof?.stuckAlertAt || s.proof?.idAlertAt);
+  const reasonKey = s.status === 'intento_fallido' ? 'intento_fallido'
+    : stuck ? (s.proof?.idAlertAt ? 'id_fallida' : 'sin_avance') : 'notarizacion_rechazada';
+  const needsAttention = FOLLOW_UP_STATUSES.has(s.status) || stuck;
   return {
     id: s.id,
     createdAt: s.createdAt,
@@ -1224,8 +1249,11 @@ function adminSessionView(s) {
     phone,
     phoneDisplay: phoneLib.formatPhone(phone),
     phoneFromProfile: !s.phone && !!fallbackPhone,
-    whatsapp: phone ? phoneLib.whatsappLink(phone, FOLLOW_UP_STATUSES.has(s.status) ? followUpWhatsappText(s, reasonKey) : '') : '',
+    whatsapp: phone ? phoneLib.whatsappLink(phone, needsAttention ? followUpWhatsappText(s, reasonKey) : '') : '',
+    needsAttention,
+    attentionReason: needsAttention ? (FOLLOW_UP_REASONS[reasonKey] || '') : '',
     status: s.status,
+    language: s.language === 'en' ? 'en' : 'es',
     document: s.document ? {
       name: s.document.originalName || '',
       url: s.document.storedAs ? `/uploads/${encodeURIComponent(s.document.storedAs)}` : '',
@@ -1545,6 +1573,7 @@ async function handleApi(req, res, pathname, query) {
         if (nameError) return send(res, 400, { error: nameError });
         const phoneError = applySignerPhone(s, body);
         if (phoneError) return send(res, 400, { error: phoneError });
+        applySignerLanguage(s, body);
         if (!body.filename || !body.base64) return send(res, 400, { error: 'Falta filename o base64' });
         const dataUriMatch = /^data:([^;]+);base64,/.exec(body.base64);
         const contentType = sanitizeUploadContentType(dataUriMatch ? dataUriMatch[1] : guessContentType(body.filename));
@@ -1577,6 +1606,7 @@ async function handleApi(req, res, pathname, query) {
         if (nameError) return send(res, 400, { error: nameError });
         const phoneError = applySignerPhone(s, body);
         if (phoneError) return send(res, 400, { error: phoneError });
+        applySignerLanguage(s, body);
         // renderFor(lang, tr) → bloques del PDF en ese idioma. Ver
         // "IDIOMAS" en lib/documentTemplates.js.
         let renderFor, docTitle, templateId = null, inputs = null;
@@ -1761,16 +1791,22 @@ async function handleApi(req, res, pathname, query) {
 
       if (sub === '/verify' && req.method === 'POST') {
         const body = await readBody(req);
+        // Desde dic 2026 /app ya no pide número de identificación ni fecha de
+        // nacimiento (la verificación real la hace Proof.com y pedirlos aquí
+        // solo confundía): el firmante elige qué ID va a usar y confirma que
+        // la tiene física y vigente (checklistConfirmed). Los clientes viejos
+        // que todavía mandan idNumber siguen funcionando igual que antes.
         const result = await runIdentityVerification(body);
         s.identity = {
           fullName: body.fullName || '',
-          idType: body.idType || '',
+          idType: String(body.idType || '').slice(0, 60),
           idLast4: (body.idNumber || '').slice(-4),
+          checklistConfirmed: body.checklistConfirmed === true,
           verifiedAt: new Date().toISOString(),
           result,
         };
         s.status = 'identidad_verificada';
-        s.history.push({ event: 'identidad_verificada', at: new Date().toISOString(), result: result.mode });
+        s.history.push({ event: body.checklistConfirmed === true ? 'checklist_id_confirmado' : 'identidad_verificada', at: new Date().toISOString(), result: result.mode });
         await txn.saveSession(s);
         return send(res, 200, { session: s });
       }
@@ -1947,23 +1983,20 @@ async function handleApi(req, res, pathname, query) {
             signerEmail: s.email,
             // Proof usa el teléfono para mandarle también un SMS con el enlace.
             signerPhone: s.phone || undefined,
+            // Idioma del correo de Proof y de la nota para el notario.
+            language: s.language === 'en' ? 'en' : 'es',
             documentUrl,
             // Otros firmantes del mismo documento (p. ej. el otro padre/madre
             // en el permiso de viaje) — ver additionalSigners().
             additionalSigners: docTemplates.additionalSigners(s.document.templateId, s.document.inputs),
           };
-          let result;
-          try {
-            result = await proofRon.createRonSession(ronParams);
-          } catch (err) {
-            // Un teléfono que Proof no acepte no debe dejar al cliente sin su
-            // notarización ya pagada: se reintenta una vez sin teléfono. Solo
-            // si el error habla del teléfono (un timeout podría significar que
-            // la transacción sí se creó, y reintentar la duplicaría).
-            if (!ronParams.signerPhone || !/phone/i.test(err.message)) throw err;
-            console.warn(`Sesión ${id}: Proof.com rechazó el teléfono (${err.message}); se reintenta sin teléfono.`);
-            s.history.push({ event: 'proof_rechazo_telefono', at: new Date().toISOString() });
-            result = await proofRon.createRonSession({ ...ronParams, signerPhone: undefined });
+          // Si Proof rechaza el teléfono o la nota para el notario, la
+          // integración reintenta sin ese campo (ver createRonSession) y lo
+          // reporta en result.dropped.
+          const result = await proofRon.createRonSession(ronParams);
+          for (const field of (result && result.dropped) || []) {
+            console.warn(`Sesión ${id}: Proof.com no aceptó ${field}; se envió sin ese dato.`);
+            s.history.push({ event: field === 'phone' ? 'proof_rechazo_telefono' : 'proof_rechazo_nota_notario', at: new Date().toISOString() });
           }
           if (!result) {
             // Sin PROOF_API_KEY configurada: seguimos en modo demo (cola interna + WebRTC).
@@ -2228,6 +2261,13 @@ const server = http.createServer(async (req, res) => {
             match.status = 'enviado_a_notario_proof';
           }
           match.history.push({ event: `proof:${event}`, at: new Date().toISOString() });
+          // Falló la verificación de identidad: se avisa UNA vez por sesión
+          // para escribirle al cliente mientras todavía está intentando.
+          const idFailed = event === 'transaction.signer.kba_failed' || /automated_identity_verification_by_idv_service_failed$/.test(String(event));
+          if (idFailed && !match.proof.idAlertAt && !FINAL_STATUSES.has(match.status)) {
+            match.proof.idAlertAt = new Date().toISOString();
+            followUp = { session: match, reasonKey: 'id_fallida' };
+          }
           await txn.saveSession(match);
           if (needsFollowUpAlert(before, match.status)) {
             followUp = { session: match, reasonKey: match.status === 'intento_fallido' ? 'intento_fallido' : event };
@@ -2683,6 +2723,50 @@ const server = http.createServer(async (req, res) => {
   return send(res, 404, { error: 'Página no encontrada' });
 });
 
+// ---------------------------------------------------------------------------
+// Vigilante de notarizaciones atoradas. Caso que lo motivó (dic 2026): un
+// cliente pagó a las 10:15 PM y pasó 10 horas fallando la verificación de
+// identidad de Proof sin que nadie en Firmaza se enterara. Cada 5 minutos se
+// revisan las notarizaciones enviadas a Proof hace más de STUCK_ALERT_MINUTES
+// (30 por defecto) que todavía no llegan a la videollamada; si en Proof
+// siguen sin avanzar, se avisa UNA vez a ADMIN_EMAILS con el teléfono del
+// cliente. El servicio de Render está siempre encendido (plan de pago), así
+// que el intervalo corre de verdad.
+// ---------------------------------------------------------------------------
+const STUCK_ALERT_MINUTES = Math.max(parseInt(process.env.STUCK_ALERT_MINUTES, 10) || 30, 5);
+async function checkStuckNotarizations() {
+  if (!process.env.PROOF_API_KEY) return;
+  const candidates = await db.getStuckProofCandidates(STUCK_ALERT_MINUTES);
+  for (const { id } of candidates) {
+    try {
+      let alert = null;
+      await db.withSessionLock(id, async (txn) => {
+        const sess = await txn.getSession();
+        if (!sess || !sess.proof || sess.proof.stuckAlertAt || sess.status !== 'enviado_a_notario_proof') return;
+        const tx = await proofRon.getTransactionStatus(sess.proof.transactionId).catch(() => null);
+        const before = sess.status;
+        if (tx) applyProofTransaction(sess, tx);
+        sess.proof.stuckAlertAt = new Date().toISOString();
+        if (sess.status === before) {
+          sess.history.push({ event: 'aviso_sin_avance', at: sess.proof.stuckAlertAt, detailedStatus: tx?.detailed_status || null });
+          alert = sess;
+        } else if (needsFollowUpAlert(before, sess.status)) {
+          alert = sess;
+        }
+        await txn.saveSession(sess);
+      });
+      if (alert) await notifyAdminFollowUp(alert, alert.status === 'enviado_a_notario_proof' ? 'sin_avance' : alert.status);
+    } catch (e) {
+      console.error(`Vigilante: sesión ${id}:`, e.message);
+    }
+  }
+}
+function startStuckWatcher() {
+  const run = () => checkStuckNotarizations().catch((e) => console.error('Vigilante de notarizaciones:', e.message));
+  setTimeout(run, 60 * 1000).unref();
+  setInterval(run, 5 * 60 * 1000).unref();
+}
+
 db.migrate()
   .then(() => {
     console.log('Base de datos: tablas listas (Postgres)');
@@ -2690,6 +2774,7 @@ db.migrate()
       console.log(`Firmaza corriendo en http://localhost:${PORT}`);
       console.log(process.env.SQUARE_ACCESS_TOKEN ? 'Square: modo real' : 'Square: modo demo (sin SQUARE_ACCESS_TOKEN)');
       console.log(process.env.RESEND_API_KEY ? 'Correo (enlaces mágicos): modo real' : 'Correo (enlaces mágicos): modo demo (sin RESEND_API_KEY, el enlace se imprime aquí en la consola)');
+      startStuckWatcher();
       // Registra el webhook de Proof al arrancar (no hace nada si ya existe).
       if (process.env.PROOF_API_KEY) {
         const origin = (process.env.PUBLIC_ORIGIN || 'https://firmaza.com').trim().replace(/\/$/, '');
