@@ -297,10 +297,25 @@ async function ensureWebhook(webhookUrl) {
             if (!hook || !hook.id || !Array.isArray(subs)) return { skipped: 'ya registrado' };
             const missing = WANTED_EVENTS.filter((e) => !subs.includes(e) && !subs.includes('transaction.*'));
             if (!missing.length) return { skipped: 'ya registrado' };
-            await proofFetch(`${PROOF_BASE_URL_V2}/webhooks/${encodeURIComponent(hook.id)}`, {
-                apiKey, method: 'PUT', body: { url: webhookUrl, subscriptions: Array.from(new Set([...subs, ...missing])) },
-            });
-            return { updated: true, added: missing };
+            // Se agregan de uno en uno: si Proof no reconoce un evento para
+            // esta cuenta ("Invalid subscription passed"), rechaza el PUT
+            // completo, y así los demás sí quedan. Los rechazados se
+            // reintentan en el siguiente arranque (sin costo).
+            const current = [...subs];
+            const added = [];
+            const rejected = [];
+            for (const ev of missing) {
+                try {
+                    await proofFetch(`${PROOF_BASE_URL_V2}/webhooks/${encodeURIComponent(hook.id)}`, {
+                        apiKey, method: 'PUT', body: { url: webhookUrl, subscriptions: [...current, ev] },
+                    });
+                    current.push(ev);
+                    added.push(ev);
+                } catch (e) {
+                    rejected.push(ev);
+                }
+            }
+            return { updated: added.length > 0, added, rejected };
         }
         await registerWebhook(webhookUrl);
         return { registered: true };
