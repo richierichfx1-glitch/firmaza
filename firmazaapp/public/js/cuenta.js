@@ -10,6 +10,7 @@ const STATUS_LABELS = {
   enviado_a_notario_proof: 'Con el notario',
   en_sesion_con_notario: 'En sesión con notario',
   en_reunion_con_notario: 'En reunión con notario',
+  intento_fallido: 'Sin terminar — vuelve a entrar desde el correo de Proof',
   firmado: 'Firmado',
   notarizacion_completada: 'Notarizado ✓',
   notarizacion_rechazada: 'Rechazado',

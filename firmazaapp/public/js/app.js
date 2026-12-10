@@ -59,6 +59,7 @@ async function ensureSession() {
   // también en el formulario para que no tenga que volver a escribirlos.
   fillNameFields(session);
   if (session.email) $('#signerEmail').value = session.email;
+  fillPhoneField(session);
 }
 
 // Square regresa al firmante a /app#/pagar-exito/<id> después de un pago
@@ -192,6 +193,8 @@ function routeToCurrentStatus() {
       maybeShowAccountCta();
       return;
     case 'enviado_a_notario_proof':
+    case 'en_reunion_con_notario':
+    case 'intento_fallido':
       showStep(3);
       showProofHandoff();
       return;
@@ -380,6 +383,47 @@ function fillNameFields(sess) {
   $('#signerLast').value = p.last || '';
 }
 
+// --- Teléfono / WhatsApp ------------------------------------------------------
+// Misma regla que lib/phone.js en el servidor (que es el que decide): arma el
+// número en formato internacional +<país><número>.
+function normalizePhoneInput(countryCode, raw) {
+  const text = String(raw || '').trim();
+  if (!text) return { error: 'Escribe tu teléfono para que podamos avisarte si algo falla.' };
+  const digits = (v) => String(v || '').replace(/\D+/g, '');
+  if (text.startsWith('+') || text.startsWith('00')) {
+    const all = digits(text).replace(/^00/, '');
+    if (all.length < 8 || all.length > 15) return { error: 'Revisa tu número de teléfono: parece incompleto.' };
+    return { e164: `+${all}` };
+  }
+  const cc = digits(countryCode) || '1';
+  let national = digits(text);
+  if (cc === '1') {
+    if (national.length === 11 && national.startsWith('1')) national = national.slice(1);
+    if (national.length !== 10) return { error: 'Escribe tu número de 10 dígitos (código de área + número).' };
+  } else {
+    if (national.startsWith(cc) && national.length - cc.length >= 8) national = national.slice(cc.length);
+    national = national.replace(/^0+/, '');
+    if (national.length < 6 || national.length > 13) return { error: 'Revisa tu número de teléfono: parece incompleto.' };
+  }
+  return { e164: `+${cc}${national}` };
+}
+
+// Prellena el teléfono (sesión retomada o perfil de la cuenta): separa el
+// código de país usando las opciones del selector.
+function fillPhoneField(sess) {
+  const e164 = sess && sess.phone;
+  if (!e164 || !e164.startsWith('+')) return;
+  const d = e164.slice(1);
+  const codes = Array.from($('#signerPhoneCountry').options).map((o) => o.value).sort((a, b) => b.length - a.length);
+  const cc = codes.find((c) => d.startsWith(c));
+  if (cc) {
+    $('#signerPhoneCountry').value = cc;
+    $('#signerPhone').value = d.slice(cc.length);
+  } else {
+    $('#signerPhone').value = e164;
+  }
+}
+
 function markFieldError(wrapSelector, errSelector, msg) {
   const wrap = wrapSelector ? $(wrapSelector) : null;
   const err = errSelector ? $(errSelector) : null;
@@ -424,10 +468,15 @@ $('#toStep1').addEventListener('click', async () => {
     if (nameParts[k].length > 30) { markFieldError(sel, err, 'Máximo 30 caracteres.'); hasError = true; }
   }
   if (!email) { markFieldError('#fieldSignerEmail', '#errSignerEmail', 'Escribe tu correo electrónico.'); hasError = true; }
+  const phoneCountry = $('#signerPhoneCountry').value;
+  const phoneCheck = normalizePhoneInput(phoneCountry, $('#signerPhone').value);
+  if (phoneCheck.error) { markFieldError('#fieldSignerPhone', '#errSignerPhone', phoneCheck.error); hasError = true; }
   if (hasError) { scrollToFirstError(); return; }
+  const phone = phoneCheck.e164;
   session.signerName = name;
   session.signerNameParts = nameParts;
   session.email = email;
+  session.phone = phone;
 
   if (docMode === 'upload') {
     if (!uploadedFile) {
@@ -438,7 +487,7 @@ $('#toStep1').addEventListener('click', async () => {
     }
     const base64 = await fileToBase64(uploadedFile);
     try {
-      await api('/upload', 'POST', { filename: uploadedFile.name, base64, signerName: name, signerNameParts: nameParts, email });
+      await api('/upload', 'POST', { filename: uploadedFile.name, base64, signerName: name, signerNameParts: nameParts, email, phone, phoneCountry });
     } catch (e) { showFormError('No se pudo subir tu documento: ' + e.message); return; }
     showStep(1);
     loadIdvMode();
@@ -468,7 +517,7 @@ $('#toStep1').addEventListener('click', async () => {
     }
     const releaseBtn = setPreparingState();
     try {
-      const { session: updated } = await api('/prepare-document', 'POST', { mode: 'template', templateId: selectedTemplateId, values, signerName: name, signerNameParts: nameParts, email });
+      const { session: updated } = await api('/prepare-document', 'POST', { mode: 'template', templateId: selectedTemplateId, values, signerName: name, signerNameParts: nameParts, email, phone, phoneCountry });
       session = updated;
     } catch (e) { showFormError('No se pudo generar el documento: ' + e.message); return; }
     finally { releaseBtn(); }
@@ -484,7 +533,7 @@ $('#toStep1').addEventListener('click', async () => {
     }
     const releaseBtn = setPreparingState();
     try {
-      const { session: updated } = await api('/prepare-document', 'POST', { mode: 'custom', titulo, cuerpo, lugar, signerName: name, signerNameParts: nameParts, email });
+      const { session: updated } = await api('/prepare-document', 'POST', { mode: 'custom', titulo, cuerpo, lugar, signerName: name, signerNameParts: nameParts, email, phone, phoneCountry });
       session = updated;
     } catch (e) { showFormError('No se pudo generar el documento: ' + e.message); return; }
     finally { releaseBtn(); }
@@ -896,6 +945,11 @@ async function pollProofStatus() {
       const wait = $('#proofWait'); if (wait) wait.style.display = 'none';
       $('#callStatus').textContent = 'La notarización no se pudo completar. Contáctanos para más información.';
       return;
+    }
+    if (session.status === 'intento_fallido') {
+      // Proof lo marca como "Attempted": puede volver a entrar con el mismo
+      // enlace — seguimos consultando por si lo completa.
+      $('#callStatus').textContent = 'Tu videollamada con el notario no se terminó. Vuelve a entrar con el botón "Sign document now" del mismo correo de Proof y, antes de iniciar, pulsa "Comunícate con un notario hispanohablante". Te vamos a escribir para ayudarte.';
     }
   } catch (e) { /* seguimos intentando en el siguiente ciclo */ }
   setTimeout(pollProofStatus, 5000);

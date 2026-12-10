@@ -236,6 +236,16 @@ public/
 .env.example              variables de entorno (copia a .env y llena)
 ```
 
+## Panel de notarizaciones (`/admin/notarizaciones`)
+
+Misma entrada que el panel de referidos (enlace al correo de `ADMIN_EMAILS`). La pestaña **Notarizaciones** muestra cada notarización con nombre, correo, **teléfono/WhatsApp**, documento, pago, estado y el historial completo. Filtros: *Requieren seguimiento* (intento fallido o rechazada), *En proceso* y *Completadas*.
+
+- **Teléfono:** `/app` lo pide como obligatorio junto al nombre y el correo (selector de país + número) y se guarda en formato internacional (`+18165551234`, columna `sessions.phone`). Se le pasa a Proof.com para que también mande SMS. Si Proof rechazara el número, se reintenta una vez sin teléfono para no detener una notarización ya pagada.
+- **Intento fallido ("Attempted" en Proof):** cuando Proof manda `transaction.meeting.failed`, la sesión pasa a `intento_fallido` y se manda un correo a `ADMIN_EMAILS` con los datos del cliente y un botón de WhatsApp con el mensaje listo. Antes ese webhook llegaba pero no cambiaba nada y la sesión se quedaba en "en videollamada".
+- **Actualizar desde Proof:** vuelve a consultar en Proof las que no han terminado (por si faltó un webhook). Solo actualiza estados; no reembolsa.
+- **Consultar Proof ahora** (por notarización): estado en vivo y el enlace de acceso del cliente para reenviárselo. Ese enlace no se guarda.
+- `/api/sessions/:id/notarize` ya no crea una segunda transacción en Proof si la sesión ya tiene una que no terminó mal (Proof cobra cada transacción).
+
 ## Programa de referidos (influencers)
 
 - Cada influencer tiene un código (ej. `MARIA5`). El cliente escribe el código en el paso de pago y recibe **$5 de descuento**; el influencer gana **$5 de comisión**.
