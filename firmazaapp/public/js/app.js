@@ -200,7 +200,7 @@ function routeToCurrentStatus() {
       return;
     case 'notarizacion_rechazada':
       showStep(3);
-      $('#callStatus').textContent = 'La notarización no se pudo completar. Contáctanos para más información.';
+      $('#callStatus').textContent = 'La notarización no se pudo completar. Te vamos a contactar para ayudarte a terminarla o, si lo prefieres, devolverte tu pago. También puedes escribirnos a contacto@firmaza.com.';
       return;
     case 'en_sesion_con_notario':
       showStep(3);
@@ -943,7 +943,7 @@ async function pollProofStatus() {
     }
     if (session.status === 'notarizacion_rechazada') {
       const wait = $('#proofWait'); if (wait) wait.style.display = 'none';
-      $('#callStatus').textContent = 'La notarización no se pudo completar. Contáctanos para más información.';
+      $('#callStatus').textContent = 'La notarización no se pudo completar. Te vamos a contactar para ayudarte a terminarla o, si lo prefieres, devolverte tu pago. También puedes escribirnos a contacto@firmaza.com.';
       return;
     }
     if (session.status === 'intento_fallido') {

@@ -41,8 +41,8 @@
  *   GET  /api/sessions/:id/proof-status -> consulta el estado de la transacción en Proof.com
  *   POST /api/rtc/:room/signal      -> señalización WebRTC (oferta/respuesta/ICE)
  *   GET  /api/rtc/:room/signal      -> long-poll de señales pendientes
- *   POST /webhooks/proof            -> recibe eventos de Proof.com (transacción actualizada; declined/expired disparan reembolso automático — ver refundSessionIfEligible)
- *   POST /admin/sessions/:id/refund -> reembolso manual protegido con ADMIN_SECRET, para casos que no califican para el reembolso automático (ej. 'canceled')
+ *   POST /webhooks/proof            -> recibe eventos de Proof.com (transacción actualizada; declined/expired dejan el reembolso en espera — ver handleRefundableFailure)
+ *   POST /admin/sessions/:id/refund -> reembolso manual (ADMIN_SECRET o sesión del panel). Desde dic 2026 NINGÚN caso se reembolsa solo: primero se contacta al cliente (ver handleRefundableFailure; AUTO_REFUND=true vuelve al automático)
  *   POST /admin/register-proof-webhook -> registra la suscripción de webhooks v2 en Proof.com (una vez, protegido con ADMIN_SECRET)
  *   GET  /admin/list-proof-webhooks    -> lista las suscripciones de webhooks ya registradas en Proof.com (protegido con ADMIN_SECRET)
  *
@@ -1080,6 +1080,21 @@ async function refundSessionIfEligible(s, reasonCode) {
   }
 }
 
+// Política de reembolso cuando Proof rechaza (declined) o vence (expired) una
+// notarización pagada. Por decisión de Ricardo (dic 2026), primero se contacta
+// al cliente para intentar resolverlo (reprogramar, volver a entrar) y solo
+// después se decide si se reembolsa — desde el panel /admin/notarizaciones,
+// botón "Reembolsar". Los Términos ya permiten "reembolso completo o
+// reprogramación, a tu elección" en estos casos. Para volver al reembolso
+// automático de antes: AUTO_REFUND=true en las variables de Render.
+async function handleRefundableFailure(s, reasonCode) {
+  if (process.env.AUTO_REFUND === 'true') return refundSessionIfEligible(s, reasonCode);
+  if (s.payment?.mode !== 'square' || !s.payment?.paidAt || s.payment?.refund || s.payment?.refundPending) return null;
+  s.payment.refundPending = { reasonCode, at: new Date().toISOString() };
+  s.history.push({ event: 'reembolso_en_espera', at: s.payment.refundPending.at, reasonCode });
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Estado de la transacción en Proof.com → estado de la sesión en Firmaza
 // ---------------------------------------------------------------------------
@@ -1129,9 +1144,9 @@ function publicOrigin() {
 
 const FOLLOW_UP_REASONS = {
   intento_fallido: 'Entró a la videollamada con el notario pero no se completó (en Proof aparece como "Attempted"). Puede volver a entrar con el mismo enlace del correo de Proof.',
-  'transaction.declined': 'Proof la rechazó (no pasó el control de identidad o seguridad). Se le reembolsa automáticamente.',
-  'transaction.canceled': 'La transacción se canceló en Proof. Este caso no se reembolsa solo.',
-  'transaction.expired': 'Venció sin que se conectara con un notario. Se le reembolsa automáticamente.',
+  'transaction.declined': 'Proof la rechazó (no pasó el control de identidad o seguridad). NO se le reembolsó: contáctalo primero y, si no se puede resolver, reembolsa desde el panel.',
+  'transaction.canceled': 'La transacción se canceló en Proof. NO se le reembolsó: contáctalo primero y, si hace falta, reembolsa desde el panel.',
+  'transaction.expired': 'Venció sin que se conectara con un notario. NO se le reembolsó: contáctalo primero y, si no se puede resolver, reembolsa desde el panel.',
   notarizacion_rechazada: 'La notarización no se completó en Proof.',
 };
 
@@ -1222,6 +1237,8 @@ function adminSessionView(s) {
       amount: s.payment.amount ?? null,
       paidAt: s.payment.paidAt || null,
       refund: s.payment.refund ? { amountCents: s.payment.refund.amountCents, at: s.payment.refund.at, reasonCode: s.payment.refund.reasonCode } : null,
+      refundPending: s.payment.refundPending || null,
+      canRefund: s.payment.mode === 'square' && !!s.payment.paidAt && !s.payment.refund,
     } : null,
     referralCode: s.referral?.code || null,
     proof: s.proof ? {
@@ -1976,17 +1993,17 @@ async function handleApi(req, res, pathname, query) {
           // Completada / intento fallido / en reunión — ver applyProofTransaction.
           applyProofTransaction(s, tx);
           // 'declined' (no pasó el control de identidad/seguridad) y
-          // 'expired' (nunca se conectó) disparan el reembolso automático —
-          // ver refundSessionIfEligible. Este polling es la red de
+          // 'expired' (nunca se conectó) dejan el reembolso en espera hasta
+          // contactar al cliente — ver handleRefundableFailure. Este polling es la red de
           // seguridad por si el webhook de /webhooks/proof nunca llega o
           // llega tarde; refundSessionIfEligible ya es segura de llamar más
           // de una vez (revisa s.payment.refund antes de hacer nada).
           if (s.status !== 'notarizacion_completada' && tx?.status === 'declined') {
             s.status = 'notarizacion_rechazada';
-            await refundSessionIfEligible(s, 'declined');
+            await handleRefundableFailure(s, 'declined');
           } else if (s.status !== 'notarizacion_completada' && tx?.status === 'expired') {
             s.status = 'notarizacion_rechazada';
-            await refundSessionIfEligible(s, 'expired');
+            await handleRefundableFailure(s, 'expired');
           }
           await txn.saveSession(s);
           if (needsFollowUpAlert(before, s.status)) notifyAdminFollowUp(s, s.status).catch((e) => console.error('Aviso de seguimiento:', e.message));
@@ -2192,15 +2209,14 @@ const server = http.createServer(async (req, res) => {
             markReferralEarned(match);
           } else if (event === 'transaction.declined' || event === 'transaction.canceled' || event === 'transaction.expired') {
             match.status = 'notarizacion_rechazada';
-            // Reembolso automático solo para 'declined' (no pasó el control
-            // de identidad/seguridad) y 'expired' (nunca se conectó) — el
-            // firmante no tuvo la culpa en ninguno de los dos casos, así que
-            // no recibió el servicio que pagó. 'canceled' se deja fuera a
-            // propósito (puede ser el propio firmante arrepintiéndose a
-            // mitad de la videollamada, no solo una falla técnica) — para
-            // esos casos existe POST /admin/sessions/:id/refund.
-            if (event === 'transaction.declined') await refundSessionIfEligible(match, 'declined');
-            else if (event === 'transaction.expired') await refundSessionIfEligible(match, 'expired');
+            // 'declined' (no pasó el control de identidad/seguridad) y
+            // 'expired' (nunca se conectó): el reembolso queda EN ESPERA
+            // hasta que Firmaza contacte al cliente (ver
+            // handleRefundableFailure). 'canceled' tampoco se reembolsa solo.
+            // En todos los casos se reembolsa desde el panel, botón
+            // "Reembolsar" (POST /admin/sessions/:id/refund).
+            if (event === 'transaction.declined') await handleRefundableFailure(match, 'declined');
+            else if (event === 'transaction.expired') await handleRefundableFailure(match, 'expired');
           } else if (event === 'transaction.meeting.failed') {
             // Proof la marca como "Attempted" (ver FINAL_STATUSES arriba).
             // Los webhooks pueden llegar repetidos o en desorden: nunca se
@@ -2543,9 +2559,10 @@ const server = http.createServer(async (req, res) => {
 
   const refundMatch = pathname.match(/^\/admin\/sessions\/([a-f0-9]+)\/refund$/);
   if (refundMatch && req.method === 'POST') {
-    const adminSecret = process.env.ADMIN_SECRET;
-    const provided = req.headers['x-admin-secret'];
-    if (!adminSecret || !provided || !timingSafeStringEqual(provided, adminSecret)) {
+    // ADMIN_SECRET (uso técnico) o la sesión del panel de administración
+    // (botón "Reembolsar" en /admin/notarizaciones). La cookie del panel es
+    // SameSite=Lax, así que otro sitio no puede disparar este POST.
+    if (!(await isAdminRequest(req))) {
       return send(res, 401, { error: 'No autorizado' });
     }
     const sessionId = refundMatch[1];
@@ -2567,6 +2584,7 @@ const server = http.createServer(async (req, res) => {
           return { error: 'Esta sesión ya fue reembolsada.', refund: s.payment.refund };
         }
         const refund = await refundSessionIfEligible(s, reasonCode);
+        if (refund && s.payment) delete s.payment.refundPending;
         await txn.saveSession(s);
         if (!refund) {
           return { error: 'No se pudo procesar el reembolso — revisa los logs del servidor (falta payment_id, o Square rechazó la solicitud).' };
@@ -2575,7 +2593,7 @@ const server = http.createServer(async (req, res) => {
       });
       if (result.notFound) return send(res, 404, { error: 'Sesión no encontrada' });
       if (result.error) return send(res, 400, { error: result.error, refund: result.refund || null });
-      return send(res, 200, { ok: true, refund: result.refund });
+      return send(res, 200, { ok: true, refund: result.refund, session: adminSessionView(result.session) });
     } catch (e) {
       return send(res, 500, { error: e.message });
     }

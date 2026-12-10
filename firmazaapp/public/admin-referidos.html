@@ -398,7 +398,8 @@ const EVENT_LABELS = {
   'proof:transaction.canceled': 'Cancelada en Proof',
   'proof:transaction.declined': 'Rechazada por Proof',
   'proof:transaction.expired': 'Venció en Proof',
-  reembolso_automatico: 'Reembolso automático',
+  reembolso_automatico: 'Reembolso hecho',
+  reembolso_en_espera: 'Reembolso en espera: contactar al cliente primero',
   reembolso_fallido: 'Falló el reembolso automático',
   reembolso_omitido_sin_payment_id: 'Reembolso no hecho (falta el ID de pago)',
   comision_referido_ganada: 'Comisión de referido ganada',
@@ -425,8 +426,9 @@ function statusClass(st) {
 }
 function nzItem(n) {
   const pay = n.payment && n.payment.paidAt
-    ? `$${Number(n.payment.amount || 0).toFixed(2)} ${n.payment.mode === 'square' ? 'Square' : esc(n.payment.mode)}${n.payment.refund ? ' · <strong>reembolsado</strong>' : ''}`
+    ? `$${Number(n.payment.amount || 0).toFixed(2)} ${n.payment.mode === 'square' ? 'Square' : esc(n.payment.mode)}${n.payment.refund ? ' · <strong>reembolsado</strong>' : ''}${n.payment.refundPending ? ' · <strong style="color:#b3261e">reembolso en espera</strong>' : ''}`
     : 'Sin pagar';
+  const canRefund = n.payment && n.payment.canRefund && n.status !== 'notarizacion_completada';
   const phone = n.phone
     ? `<a href="tel:${esc(n.phone)}">${esc(n.phoneDisplay || n.phone)}</a>${n.phoneFromProfile ? ' <span class="adm-small">(de su perfil)</span>' : ''}`
     : '<span class="adm-small">Sin teléfono</span>';
@@ -452,6 +454,7 @@ function nzItem(n) {
       <button class="btn btn-outline btn-sm" data-act="toggle">${open ? 'Ocultar' : 'Ver historial'}</button>
       ${n.proof && n.proof.portalUrl ? `<a class="btn btn-outline btn-sm" href="${esc(n.proof.portalUrl)}" target="_blank" rel="noopener">Abrir en Proof</a>
       <button class="btn btn-outline btn-sm" data-act="live">Consultar Proof ahora</button>` : ''}
+      ${canRefund ? `<button class="btn btn-outline btn-sm" data-act="refund" data-amount="${esc(n.payment.amount)}" data-reason="${esc((n.payment.refundPending && n.payment.refundPending.reasonCode) || '')}" style="color:#b3261e">Reembolsar $${Number(n.payment.amount || 0).toFixed(2)}</button>` : ''}
     </div>
     <div class="nz-live" data-live style="display:none"></div>
     ${open ? `<div class="nz-detail"><strong>Historial</strong><ul class="tl">${(n.history || []).slice().reverse().map((h) => `<li><time>${dt(h.at)}</time><span>${esc(EVENT_LABELS[h.event] || h.event)}</span></li>`).join('')}</ul>
@@ -502,6 +505,20 @@ $('#nzList').addEventListener('click', async (ev) => {
   if (b.dataset.act === 'toggle') {
     if (nzOpen.has(id)) nzOpen.delete(id); else nzOpen.add(id);
     renderNotarizations();
+    return;
+  }
+  if (b.dataset.act === 'refund') {
+    const n = nzData.find((x) => x.id === id) || {};
+    const amount = Number(b.dataset.amount || 0).toFixed(2);
+    if (!confirm(`¿Reembolsar $${amount} a ${n.signerName || n.email}?\n\nSe le devuelve a su tarjeta por Square y le llega un correo avisándole. Esto no se puede deshacer.`)) return;
+    b.disabled = true; msg($('#nzMsg'), 'Reembolsando…');
+    try {
+      const r = await adminApi(`/admin/sessions/${encodeURIComponent(id)}/refund`, 'POST', { reasonCode: b.dataset.reason || undefined });
+      const i = nzData.findIndex((x) => x.id === id);
+      if (i >= 0 && r.session) nzData[i] = { ...nzData[i], payment: r.session.payment, history: r.session.history };
+      renderNotarizations();
+      msg($('#nzMsg'), `Reembolso de $${amount} hecho.`, 'ok');
+    } catch (e) { msg($('#nzMsg'), e.message, 'err'); b.disabled = false; }
     return;
   }
   if (b.dataset.act === 'live') {

@@ -244,6 +244,7 @@ Misma entrada que el panel de referidos (enlace al correo de `ADMIN_EMAILS`). La
 - **Intento fallido ("Attempted" en Proof):** cuando Proof manda `transaction.meeting.failed`, la sesión pasa a `intento_fallido` y se manda un correo a `ADMIN_EMAILS` con los datos del cliente y un botón de WhatsApp con el mensaje listo. Antes ese webhook llegaba pero no cambiaba nada y la sesión se quedaba en "en videollamada".
 - **Actualizar desde Proof:** vuelve a consultar en Proof las que no han terminado (por si faltó un webhook). Solo actualiza estados; no reembolsa.
 - **Consultar Proof ahora** (por notarización): estado en vivo y el enlace de acceso del cliente para reenviárselo. Ese enlace no se guarda.
+- **Reembolsos (desde dic 2026):** ya no hay reembolso automático cuando Proof rechaza (`declined`) o vence (`expired`) una notarización pagada. El pago queda *en espera*, llega el aviso por correo y primero se contacta al cliente para resolverlo (reprogramar o volver a entrar). Si no se puede, se reembolsa desde el panel con el botón **Reembolsar** (le llega su correo de reembolso). Los Términos ya dicen "reembolso completo o reprogramación, a tu elección". Para volver al automático: `AUTO_REFUND=true` en Render.
 - `/api/sessions/:id/notarize` ya no crea una segunda transacción en Proof si la sesión ya tiene una que no terminó mal (Proof cobra cada transacción).
 
 ## Programa de referidos (influencers)
