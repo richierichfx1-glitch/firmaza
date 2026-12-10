@@ -41,8 +41,8 @@
  *   GET  /api/sessions/:id/proof-status -> consulta el estado de la transacción en Proof.com
  *   POST /api/rtc/:room/signal      -> señalización WebRTC (oferta/respuesta/ICE)
  *   GET  /api/rtc/:room/signal      -> long-poll de señales pendientes
- *   POST /webhooks/proof            -> recibe eventos de Proof.com (transacción actualizada; declined/expired disparan reembolso automático — ver refundSessionIfEligible)
- *   POST /admin/sessions/:id/refund -> reembolso manual protegido con ADMIN_SECRET, para casos que no califican para el reembolso automático (ej. 'canceled')
+ *   POST /webhooks/proof            -> recibe eventos de Proof.com (transacción actualizada; declined/expired dejan el reembolso en espera — ver handleRefundableFailure)
+ *   POST /admin/sessions/:id/refund -> reembolso manual (ADMIN_SECRET o sesión del panel). Desde dic 2026 NINGÚN caso se reembolsa solo: primero se contacta al cliente (ver handleRefundableFailure; AUTO_REFUND=true vuelve al automático)
  *   POST /admin/register-proof-webhook -> registra la suscripción de webhooks v2 en Proof.com (una vez, protegido con ADMIN_SECRET)
  *   GET  /admin/list-proof-webhooks    -> lista las suscripciones de webhooks ya registradas en Proof.com (protegido con ADMIN_SECRET)
  *
@@ -60,6 +60,10 @@
  *   POST /admin/api/referral-payouts    -> marca como pagada la comisión de un influencer para un mes (ADMIN_SECRET)
  *   GET  /admin/api/referral-stats      -> uso de cada código desde el inicio (visitas, aplicados, pagados, completados)
  *   GET  /admin/api/stats?days=30       -> visitas, rendimiento del sitio y notarizaciones (admin)
+ *   GET  /admin/notarizaciones          -> mismo panel, pestaña "Notarizaciones" (todas las notarizaciones con datos del cliente)
+ *   GET  /admin/api/notarizations?scope=paid|all -> lista de notarizaciones para el panel (admin)
+ *   POST /admin/api/notarizations/sync  -> vuelve a consultar en Proof.com las que no han terminado (por si faltó un webhook)
+ *   POST /admin/api/notarizations/:id/proof -> estado en vivo en Proof.com + enlace de acceso del cliente (no se guarda)
  *   POST /api/t                         -> beacon de visita (público, sin cookies) para las estadísticas
  *   GET  /uploads/:id               -> sirve un archivo guardado en la base de datos (documento/firma)
  *
@@ -92,6 +96,7 @@ const docTemplates = require('./lib/documentTemplates');
 const { translateFields } = require('./lib/translate');
 const db = require('./lib/db');
 const nameLib = require('./lib/names');
+const phoneLib = require('./lib/phone');
 
 const PORT = process.env.PORT || 8080;
 // Ruta del panel de notario (ver "Rutas de páginas" más abajo).
@@ -706,6 +711,18 @@ function applySignerName(s, body) {
   return null;
 }
 
+// Teléfono / WhatsApp del firmante (paso 0 de /app, junto al nombre y el
+// correo). Se guarda en formato internacional (+18165551234) y se le pasa a
+// Proof.com. Del lado del servidor es opcional para no romperle el flujo a
+// quien tenga abierta una versión vieja de /app; el formulario lo exige.
+function applySignerPhone(s, body) {
+  if (body.phone == null || String(body.phone).trim() === '') return null;
+  const { e164, error } = phoneLib.normalizePhone(body.phoneCountry, body.phone);
+  if (error) return error;
+  s.phone = e164;
+  return null;
+}
+
 // Tope de longitud por campo para lo que termina convertido en PDF — el
 // límite global de 25MB por request (ver readBody) no evita que un solo
 // campo de texto (p. ej. el cuerpo de una carta personalizada) traiga
@@ -1063,6 +1080,178 @@ async function refundSessionIfEligible(s, reasonCode) {
   }
 }
 
+// Política de reembolso cuando Proof rechaza (declined) o vence (expired) una
+// notarización pagada. Por decisión de Ricardo (dic 2026), primero se contacta
+// al cliente para intentar resolverlo (reprogramar, volver a entrar) y solo
+// después se decide si se reembolsa — desde el panel /admin/notarizaciones,
+// botón "Reembolsar". Los Términos ya permiten "reembolso completo o
+// reprogramación, a tu elección" en estos casos. Para volver al reembolso
+// automático de antes: AUTO_REFUND=true en las variables de Render.
+async function handleRefundableFailure(s, reasonCode) {
+  if (process.env.AUTO_REFUND === 'true') return refundSessionIfEligible(s, reasonCode);
+  if (s.payment?.mode !== 'square' || !s.payment?.paidAt || s.payment?.refund || s.payment?.refundPending) return null;
+  s.payment.refundPending = { reasonCode, at: new Date().toISOString() };
+  s.history.push({ event: 'reembolso_en_espera', at: s.payment.refundPending.at, reasonCode });
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Estado de la transacción en Proof.com → estado de la sesión en Firmaza
+// ---------------------------------------------------------------------------
+// 'intento_fallido' = lo que Proof muestra como "Attempted": el firmante
+// entró a la videollamada pero no se terminó (se le cayó la conexión, el
+// notario la cerró, etc.). Puede volver a entrar con el mismo enlace del
+// correo de Proof, así que no es un estado final. Antes Firmaza no tenía este
+// estado: el webhook 'transaction.meeting.failed' llegaba pero no cambiaba
+// nada y la sesión se quedaba en 'en_reunion_con_notario' para siempre.
+const FINAL_STATUSES = new Set(['notarizacion_completada', 'notarizacion_rechazada']);
+const FOLLOW_UP_STATUSES = new Set(['intento_fallido', 'notarizacion_rechazada']);
+
+// Aplica lo que devuelve GET /v1/transactions/:id (status + detailed_status).
+// No reembolsa — eso lo siguen haciendo solo el webhook y el polling de
+// /proof-status (ver refundSessionIfEligible), igual que antes.
+function applyProofTransaction(s, tx) {
+  if (!tx || !s.proof) return;
+  s.proof.status = tx.status || s.proof.status;
+  if (tx.detailed_status) s.proof.detailedStatus = tx.detailed_status;
+  s.proof.checkedAt = new Date().toISOString();
+  if (tx.status === 'completed' || tx.status === 'released' || tx.detailed_status === 'complete') {
+    s.status = 'notarizacion_completada';
+    markReferralEarned(s);
+    return;
+  }
+  if (FINAL_STATUSES.has(s.status)) return;
+  if (tx.detailed_status === 'attempted') s.status = 'intento_fallido';
+  else if (tx.detailed_status === 'meeting_in_progress') s.status = 'en_reunion_con_notario';
+}
+
+// Se avisa solo cuando la sesión ENTRA a un estado que necesita seguimiento
+// (Proof reintenta webhooks y el polling corre cada 5 s: sin esto llegarían
+// varios correos por el mismo intento).
+function needsFollowUpAlert(before, after) {
+  return FOLLOW_UP_STATUSES.has(after) && before !== after;
+}
+
+// "ot_je5kkox" (API) → https://business.proof.com/transaction/records/otje5kkox/summary
+function proofPortalUrl(transactionId) {
+  if (!transactionId) return '';
+  return `https://business.proof.com/transaction/records/${encodeURIComponent(String(transactionId).replace('_', ''))}/summary`;
+}
+
+function publicOrigin() {
+  return String(process.env.PUBLIC_ORIGIN || 'https://firmaza.com').replace(/\/$/, '');
+}
+
+const FOLLOW_UP_REASONS = {
+  intento_fallido: 'Entró a la videollamada con el notario pero no se completó (en Proof aparece como "Attempted"). Puede volver a entrar con el mismo enlace del correo de Proof.',
+  'transaction.declined': 'Proof la rechazó (no pasó el control de identidad o seguridad). NO se le reembolsó: contáctalo primero y, si no se puede resolver, reembolsa desde el panel.',
+  'transaction.canceled': 'La transacción se canceló en Proof. NO se le reembolsó: contáctalo primero y, si hace falta, reembolsa desde el panel.',
+  'transaction.expired': 'Venció sin que se conectara con un notario. NO se le reembolsó: contáctalo primero y, si no se puede resolver, reembolsa desde el panel.',
+  notarizacion_rechazada: 'La notarización no se completó en Proof.',
+};
+
+// Mensaje listo para mandarle al cliente por WhatsApp desde el aviso o el panel.
+function followUpWhatsappText(s, reasonKey) {
+  const first = (s.signerNameParts && s.signerNameParts.first) || String(s.signerName || '').split(/\s+/)[0] || '';
+  if (reasonKey === 'intento_fallido') {
+    return `Hola ${first} 😊 Soy Ricardo, de Firmaza. Vi que entraste a la videollamada con el notario pero tu notarización no se completó. ¿Qué pasó? Puedes volver a entrar con el mismo correo de Proof y, antes de iniciar, pulsar "Comunícate con un notario hispanohablante". Si quieres, lo hacemos juntos ahorita 🙌`;
+  }
+  return `Hola ${first}, soy Ricardo, de Firmaza. Vi que tu notarización no se pudo completar. ¿Te ayudo a terminarla? 🙌`;
+}
+
+const escHtml = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Correo a los administradores (ADMIN_EMAILS) cuando una notarización se
+// queda a medias, con los datos para contactar al cliente de inmediato.
+async function notifyAdminFollowUp(s, reasonKey) {
+  const to = adminEmails();
+  const reason = FOLLOW_UP_REASONS[reasonKey] || FOLLOW_UP_REASONS.notarizacion_rechazada;
+  const phone = s.phone || '';
+  const wa = phone ? phoneLib.whatsappLink(phone, followUpWhatsappText(s, reasonKey)) : '';
+  const proofUrl = proofPortalUrl(s.proof?.transactionId);
+  const panelUrl = `${publicOrigin()}/admin/notarizaciones`;
+  const name = s.signerName || s.email || 'Cliente';
+  const rows = [
+    ['Cliente', escHtml(name)],
+    ['Correo', s.email ? `<a href="mailto:${escHtml(s.email)}">${escHtml(s.email)}</a>` : '—'],
+    ['Teléfono', phone ? `<a href="tel:${escHtml(phone)}">${escHtml(phoneLib.formatPhone(phone))}</a>${wa ? ` · <a href="${escHtml(wa)}">WhatsApp</a>` : ''}` : 'No lo dejó'],
+    ['Documento', escHtml(s.document?.originalName || '—')],
+    ['Pago', s.payment?.paidAt ? `$${Number(s.payment.amount || 0).toFixed(2)}` : '—'],
+  ];
+  const html = `<div style="font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;max-width:560px;color:#1c1917">
+  <h2 style="font-family:Georgia,serif;margin:0 0 8px">Notarización por completar: ${escHtml(name)}</h2>
+  <p style="margin:0 0 16px;color:#4a4440">${escHtml(reason)}</p>
+  <table style="border-collapse:collapse;font-size:15px">${rows.map(([k, v]) => `<tr><td style="padding:5px 14px 5px 0;color:#6b6560">${k}</td><td style="padding:5px 0"><strong>${v}</strong></td></tr>`).join('')}</table>
+  <p style="margin:20px 0 0">${wa ? `<a href="${escHtml(wa)}" style="background:#e8583a;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:700">Escribirle por WhatsApp</a> &nbsp; ` : ''}${proofUrl ? `<a href="${escHtml(proofUrl)}">Ver en Proof</a> &nbsp; ` : ''}<a href="${escHtml(panelUrl)}">Abrir panel</a></p>
+</div>`;
+  const text = `Notarización por completar: ${name}\n${reason}\n\nCorreo: ${s.email || '—'}\nTeléfono: ${phone ? phoneLib.formatPhone(phone) : 'No lo dejó'}${wa ? `\nWhatsApp: ${wa}` : ''}\nDocumento: ${s.document?.originalName || '—'}\n${proofUrl ? `Proof: ${proofUrl}\n` : ''}Panel: ${panelUrl}`;
+
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey || !to.length) {
+    console.log(`[DEMO] Aviso de seguimiento para ${to.join(', ')}:\n${text}`);
+    return { demo: true };
+  }
+  const resp = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    signal: AbortSignal.timeout(15000),
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from: process.env.EMAIL_FROM || 'Firmaza <onboarding@resend.dev>',
+      to,
+      subject: `⚠️ Notarización por completar: ${name}`,
+      html,
+      text,
+    }),
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`No se pudo enviar el aviso (${resp.status}): ${errText}`);
+  }
+  return { demo: false };
+}
+
+// Lo que ve el panel de administración de cada notarización. Nunca incluye
+// owner_token, la firma ni secretos de Square/Proof.
+function adminSessionView(s) {
+  const fallbackPhone = s.clientPhone ? phoneLib.normalizePhone('1', s.clientPhone).e164 || '' : '';
+  const phone = s.phone || fallbackPhone;
+  const reasonKey = s.status === 'intento_fallido' ? 'intento_fallido' : 'notarizacion_rechazada';
+  return {
+    id: s.id,
+    createdAt: s.createdAt,
+    signerName: s.signerName,
+    email: s.email,
+    phone,
+    phoneDisplay: phoneLib.formatPhone(phone),
+    phoneFromProfile: !s.phone && !!fallbackPhone,
+    whatsapp: phone ? phoneLib.whatsappLink(phone, FOLLOW_UP_STATUSES.has(s.status) ? followUpWhatsappText(s, reasonKey) : '') : '',
+    status: s.status,
+    document: s.document ? {
+      name: s.document.originalName || '',
+      url: s.document.storedAs ? `/uploads/${encodeURIComponent(s.document.storedAs)}` : '',
+      preparedByFirmaza: !!s.document.preparedByFirmaza,
+    } : null,
+    identity: s.identity ? { idType: s.identity.idType || '', idLast4: s.identity.idLast4 || '' } : null,
+    payment: s.payment ? {
+      mode: s.payment.mode || '',
+      amount: s.payment.amount ?? null,
+      paidAt: s.payment.paidAt || null,
+      refund: s.payment.refund ? { amountCents: s.payment.refund.amountCents, at: s.payment.refund.at, reasonCode: s.payment.refund.reasonCode } : null,
+      refundPending: s.payment.refundPending || null,
+      canRefund: s.payment.mode === 'square' && !!s.payment.paidAt && !s.payment.refund,
+    } : null,
+    referralCode: s.referral?.code || null,
+    proof: s.proof ? {
+      transactionId: s.proof.transactionId || '',
+      status: s.proof.status || '',
+      detailedStatus: s.proof.detailedStatus || '',
+      lastEventAt: s.proof.lastEventAt || null,
+      portalUrl: proofPortalUrl(s.proof.transactionId),
+    } : null,
+    history: (s.history || []).slice(-60).map((h) => ({ event: h.event, at: h.at })),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Verificación de identidad — punto de integración con un proveedor real
 // (Persona, Stripe Identity, Onfido, IDenfy, etc.). Sin una API key configurada
@@ -1289,6 +1478,8 @@ async function handleApi(req, res, pathname, query) {
       createdAt: new Date().toISOString(),
       signerName: body.signerName || (client && client.nucleo && client.nucleo.nombreCompleto) || '',
       email: body.email || (client && client.email) || '',
+      // Teléfono del perfil del cliente (si tiene cuenta) para prellenar /app.
+      phone: (client && client.nucleo && phoneLib.normalizePhone('1', client.nucleo.telefono).e164) || '',
       language: body.language || 'es',
       status: 'iniciada',
       document: null,
@@ -1352,6 +1543,8 @@ async function handleApi(req, res, pathname, query) {
         const body = await readBody(req);
         const nameError = applySignerName(s, body);
         if (nameError) return send(res, 400, { error: nameError });
+        const phoneError = applySignerPhone(s, body);
+        if (phoneError) return send(res, 400, { error: phoneError });
         if (!body.filename || !body.base64) return send(res, 400, { error: 'Falta filename o base64' });
         const dataUriMatch = /^data:([^;]+);base64,/.exec(body.base64);
         const contentType = sanitizeUploadContentType(dataUriMatch ? dataUriMatch[1] : guessContentType(body.filename));
@@ -1382,6 +1575,8 @@ async function handleApi(req, res, pathname, query) {
         // Antes de renderizar: la carta personalizada usa s.signerName como autor.
         const nameError = applySignerName(s, body);
         if (nameError) return send(res, 400, { error: nameError });
+        const phoneError = applySignerPhone(s, body);
+        if (phoneError) return send(res, 400, { error: phoneError });
         // renderFor(lang, tr) → bloques del PDF en ese idioma. Ver
         // "IDIOMAS" en lib/documentTemplates.js.
         let renderFor, docTitle, templateId = null, inputs = null;
@@ -1735,19 +1930,41 @@ async function handleApi(req, res, pathname, query) {
         if (!s.payment?.paidAt) {
           return send(res, 402, { error: 'Esta sesión todavía no tiene un pago confirmado.' });
         }
+        // Si ya tiene una transacción en Proof.com que no terminó mal, NO se
+        // crea otra (Proof cobra cada transacción). Esto pasa, por ejemplo,
+        // cuando el firmante tuvo un intento fallido y recarga /app: tiene
+        // que volver a entrar con el mismo enlace del correo de Proof.
+        if (s.proof?.transactionId && s.status !== 'notarizacion_rechazada') {
+          return send(res, 200, { demo: false, existing: true, session: s });
+        }
         const origin = trustedOrigin(req);
         const documentUrl = `${origin}/uploads/${s.document.storedAs}`;
         try {
-          const result = await proofRon.createRonSession({
+          const ronParams = {
             sessionId: id,
             signerName: s.signerName,
             signerNameParts: s.signerNameParts,
             signerEmail: s.email,
+            // Proof usa el teléfono para mandarle también un SMS con el enlace.
+            signerPhone: s.phone || undefined,
             documentUrl,
             // Otros firmantes del mismo documento (p. ej. el otro padre/madre
             // en el permiso de viaje) — ver additionalSigners().
             additionalSigners: docTemplates.additionalSigners(s.document.templateId, s.document.inputs),
-          });
+          };
+          let result;
+          try {
+            result = await proofRon.createRonSession(ronParams);
+          } catch (err) {
+            // Un teléfono que Proof no acepte no debe dejar al cliente sin su
+            // notarización ya pagada: se reintenta una vez sin teléfono. Solo
+            // si el error habla del teléfono (un timeout podría significar que
+            // la transacción sí se creó, y reintentar la duplicaría).
+            if (!ronParams.signerPhone || !/phone/i.test(err.message)) throw err;
+            console.warn(`Sesión ${id}: Proof.com rechazó el teléfono (${err.message}); se reintenta sin teléfono.`);
+            s.history.push({ event: 'proof_rechazo_telefono', at: new Date().toISOString() });
+            result = await proofRon.createRonSession({ ...ronParams, signerPhone: undefined });
+          }
           if (!result) {
             // Sin PROOF_API_KEY configurada: seguimos en modo demo (cola interna + WebRTC).
             s.history.push({ event: 'notarize_modo_demo', at: new Date().toISOString() });
@@ -1772,24 +1989,24 @@ async function handleApi(req, res, pathname, query) {
         if (!s.proof || !s.proof.transactionId) return send(res, 404, { error: 'Esta sesión no tiene transacción de Proof.com' });
         try {
           const tx = await proofRon.getTransactionStatus(s.proof.transactionId);
-          s.proof.status = tx?.status || s.proof.status;
+          const before = s.status;
+          // Completada / intento fallido / en reunión — ver applyProofTransaction.
+          applyProofTransaction(s, tx);
           // 'declined' (no pasó el control de identidad/seguridad) y
-          // 'expired' (nunca se conectó) disparan el reembolso automático —
-          // ver refundSessionIfEligible. Este polling es la red de
+          // 'expired' (nunca se conectó) dejan el reembolso en espera hasta
+          // contactar al cliente — ver handleRefundableFailure. Este polling es la red de
           // seguridad por si el webhook de /webhooks/proof nunca llega o
           // llega tarde; refundSessionIfEligible ya es segura de llamar más
           // de una vez (revisa s.payment.refund antes de hacer nada).
-          if (tx?.status === 'completed' || tx?.status === 'released') {
-            s.status = 'notarizacion_completada';
-            markReferralEarned(s);
-          } else if (tx?.status === 'declined') {
+          if (s.status !== 'notarizacion_completada' && tx?.status === 'declined') {
             s.status = 'notarizacion_rechazada';
-            await refundSessionIfEligible(s, 'declined');
-          } else if (tx?.status === 'expired') {
+            await handleRefundableFailure(s, 'declined');
+          } else if (s.status !== 'notarizacion_completada' && tx?.status === 'expired') {
             s.status = 'notarizacion_rechazada';
-            await refundSessionIfEligible(s, 'expired');
+            await handleRefundableFailure(s, 'expired');
           }
           await txn.saveSession(s);
+          if (needsFollowUpAlert(before, s.status)) notifyAdminFollowUp(s, s.status).catch((e) => console.error('Aviso de seguimiento:', e.message));
           return send(res, 200, { session: s, transaction: tx });
         } catch (e) {
           return send(res, 500, { error: e.message });
@@ -1980,9 +2197,11 @@ const server = http.createServer(async (req, res) => {
       // puede pisar en silencio el cambio del otro.
       const found = await db.getSessionByProofTransactionId(transactionId);
       if (found) {
+        let followUp = null;
         await db.withSessionLock(found.id, async (txn) => {
           const match = await txn.getSession();
           if (!match) return;
+          const before = match.status;
           match.proof.status = event;
           match.proof.lastEventAt = new Date().toISOString();
           if (event === 'transaction.completed' || event === 'transaction.released') {
@@ -1990,23 +2209,32 @@ const server = http.createServer(async (req, res) => {
             markReferralEarned(match);
           } else if (event === 'transaction.declined' || event === 'transaction.canceled' || event === 'transaction.expired') {
             match.status = 'notarizacion_rechazada';
-            // Reembolso automático solo para 'declined' (no pasó el control
-            // de identidad/seguridad) y 'expired' (nunca se conectó) — el
-            // firmante no tuvo la culpa en ninguno de los dos casos, así que
-            // no recibió el servicio que pagó. 'canceled' se deja fuera a
-            // propósito (puede ser el propio firmante arrepintiéndose a
-            // mitad de la videollamada, no solo una falla técnica) — para
-            // esos casos existe POST /admin/sessions/:id/refund.
-            if (event === 'transaction.declined') await refundSessionIfEligible(match, 'declined');
-            else if (event === 'transaction.expired') await refundSessionIfEligible(match, 'expired');
+            // 'declined' (no pasó el control de identidad/seguridad) y
+            // 'expired' (nunca se conectó): el reembolso queda EN ESPERA
+            // hasta que Firmaza contacte al cliente (ver
+            // handleRefundableFailure). 'canceled' tampoco se reembolsa solo.
+            // En todos los casos se reembolsa desde el panel, botón
+            // "Reembolsar" (POST /admin/sessions/:id/refund).
+            if (event === 'transaction.declined') await handleRefundableFailure(match, 'declined');
+            else if (event === 'transaction.expired') await handleRefundableFailure(match, 'expired');
+          } else if (event === 'transaction.meeting.failed') {
+            // Proof la marca como "Attempted" (ver FINAL_STATUSES arriba).
+            // Los webhooks pueden llegar repetidos o en desorden: nunca se
+            // "regresa" una sesión que ya terminó.
+            if (!FINAL_STATUSES.has(match.status)) match.status = 'intento_fallido';
           } else if (event === 'transaction.meeting.requested' || event === 'transaction.meeting.created' || event === 'notary.signer_ready') {
-            match.status = 'en_reunion_con_notario';
+            if (!FINAL_STATUSES.has(match.status)) match.status = 'en_reunion_con_notario';
           } else if (event === 'transaction.sent_to_signer') {
             match.status = 'enviado_a_notario_proof';
           }
           match.history.push({ event: `proof:${event}`, at: new Date().toISOString() });
           await txn.saveSession(match);
+          if (needsFollowUpAlert(before, match.status)) {
+            followUp = { session: match, reasonKey: match.status === 'intento_fallido' ? 'intento_fallido' : event };
+          }
         });
+        // Fuera del lock: el correo no debe retrasar la respuesta a Proof.
+        if (followUp) notifyAdminFollowUp(followUp.session, followUp.reasonKey).catch((e) => console.error('Aviso de seguimiento:', e.message));
       } else {
         console.warn(`Webhook de Proof.com para transacción sin sesión local: ${transactionId} (${event})`);
       }
@@ -2074,8 +2302,87 @@ const server = http.createServer(async (req, res) => {
   // por las rutas /admin/api/* de abajo, que sí exigen el secreto.
   // Atajo: /admin lleva al panel (el enlace discreto del pie de página).
   if ((pathname === '/admin' || pathname === '/admin/') && req.method === 'GET') {
-    res.writeHead(302, { Location: '/admin/referidos', 'X-Robots-Tag': 'noindex, nofollow' });
+    res.writeHead(302, { Location: '/admin/notarizaciones', 'X-Robots-Tag': 'noindex, nofollow' });
     return res.end();
+  }
+  // --- Notarizaciones (panel → pestaña "Notarizaciones") ------------------
+  if (pathname === '/admin/notarizaciones' && req.method === 'GET') {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Cache-Control', 'no-store');
+    return serveStatic(req, res, path.join(PUBLIC_DIR, 'admin-referidos.html'));
+  }
+  if (pathname === '/admin/api/notarizations' && req.method === 'GET') {
+    if (!(await isAdminRequest(req))) return send(res, 401, { error: 'No autorizado' });
+    try {
+      const scope = u.searchParams.get('scope') === 'all' ? 'all' : 'paid';
+      const rows = await db.listSessionsForAdmin(scope);
+      return send(res, 200, { scope, notarizations: rows.map(adminSessionView) }, { 'Cache-Control': 'no-store' });
+    } catch (e) {
+      return send(res, 500, { error: e.message });
+    }
+  }
+  // Vuelve a consultar en Proof.com todas las que no han terminado — por si
+  // algún webhook no llegó. Solo actualiza estados (no reembolsa).
+  if (pathname === '/admin/api/notarizations/sync' && req.method === 'POST') {
+    if (!(await isAdminRequest(req))) return send(res, 401, { error: 'No autorizado' });
+    try {
+      const open = await db.getOpenProofSessions(50);
+      let checked = 0, changed = 0;
+      const errors = [];
+      for (const { id: sid, transactionId } of open) {
+        try {
+          const tx = await proofRon.getTransactionStatus(transactionId);
+          if (!tx) continue;
+          checked++;
+          await db.withSessionLock(sid, async (txn) => {
+            const sess = await txn.getSession();
+            if (!sess || !sess.proof) return;
+            const before = sess.status;
+            applyProofTransaction(sess, tx);
+            if (sess.status !== before) {
+              changed++;
+              sess.history.push({ event: 'sincronizado_con_proof', at: new Date().toISOString(), from: before, to: sess.status });
+            }
+            await txn.saveSession(sess);
+          });
+        } catch (e) {
+          errors.push({ id: sid, error: e.message });
+        }
+      }
+      return send(res, 200, { checked, changed, errors, proofConfigured: !!process.env.PROOF_API_KEY });
+    } catch (e) {
+      return send(res, 500, { error: e.message });
+    }
+  }
+  // Estado en vivo de UNA notarización en Proof.com, más el enlace de acceso
+  // del cliente (para reenviárselo por WhatsApp). El enlace no se guarda.
+  const adminProofMatch = pathname.match(/^\/admin\/api\/notarizations\/([a-f0-9]+)\/proof$/);
+  if (adminProofMatch && req.method === 'POST') {
+    if (!(await isAdminRequest(req))) return send(res, 401, { error: 'No autorizado' });
+    try {
+      const out = await db.withSessionLock(adminProofMatch[1], async (txn) => {
+        const sess = await txn.getSession();
+        if (!sess) return { notFound: true };
+        if (!sess.proof?.transactionId) return { noProof: true };
+        const tx = await proofRon.getTransactionStatus(sess.proof.transactionId);
+        if (!tx) return { notConfigured: true };
+        applyProofTransaction(sess, tx);
+        await txn.saveSession(sess);
+        const signer = tx.signer_info || (Array.isArray(tx.signers) ? tx.signers[0] : null) || {};
+        return {
+          status: tx.status || '',
+          detailedStatus: tx.detailed_status || '',
+          accessLink: signer.transaction_access_link || tx.transaction_access_link || '',
+          session: adminSessionView(sess),
+        };
+      });
+      if (out.notFound) return send(res, 404, { error: 'Sesión no encontrada' });
+      if (out.noProof) return send(res, 400, { error: 'Esta sesión no tiene transacción en Proof.com' });
+      if (out.notConfigured) return send(res, 400, { error: 'PROOF_API_KEY no está configurada en el servidor' });
+      return send(res, 200, out, { 'Cache-Control': 'no-store' });
+    } catch (e) {
+      return send(res, 500, { error: e.message });
+    }
   }
   // Estadísticas generales del sitio (visitas, rendimiento, notarizaciones).
   if (pathname === '/admin/api/stats' && req.method === 'GET') {
@@ -2252,9 +2559,10 @@ const server = http.createServer(async (req, res) => {
 
   const refundMatch = pathname.match(/^\/admin\/sessions\/([a-f0-9]+)\/refund$/);
   if (refundMatch && req.method === 'POST') {
-    const adminSecret = process.env.ADMIN_SECRET;
-    const provided = req.headers['x-admin-secret'];
-    if (!adminSecret || !provided || !timingSafeStringEqual(provided, adminSecret)) {
+    // ADMIN_SECRET (uso técnico) o la sesión del panel de administración
+    // (botón "Reembolsar" en /admin/notarizaciones). La cookie del panel es
+    // SameSite=Lax, así que otro sitio no puede disparar este POST.
+    if (!(await isAdminRequest(req))) {
       return send(res, 401, { error: 'No autorizado' });
     }
     const sessionId = refundMatch[1];
@@ -2276,6 +2584,7 @@ const server = http.createServer(async (req, res) => {
           return { error: 'Esta sesión ya fue reembolsada.', refund: s.payment.refund };
         }
         const refund = await refundSessionIfEligible(s, reasonCode);
+        if (refund && s.payment) delete s.payment.refundPending;
         await txn.saveSession(s);
         if (!refund) {
           return { error: 'No se pudo procesar el reembolso — revisa los logs del servidor (falta payment_id, o Square rechazó la solicitud).' };
@@ -2284,7 +2593,7 @@ const server = http.createServer(async (req, res) => {
       });
       if (result.notFound) return send(res, 404, { error: 'Sesión no encontrada' });
       if (result.error) return send(res, 400, { error: result.error, refund: result.refund || null });
-      return send(res, 200, { ok: true, refund: result.refund });
+      return send(res, 200, { ok: true, refund: result.refund, session: adminSessionView(result.session) });
     } catch (e) {
       return send(res, 500, { error: e.message });
     }

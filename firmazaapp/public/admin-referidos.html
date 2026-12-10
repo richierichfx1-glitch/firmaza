@@ -47,6 +47,33 @@
   @media (max-width:760px){.two-col{grid-template-columns:1fr}}
   .grade{font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid currentColor}
   .grade.good{color:var(--ok)}.grade.mid{color:#b07400}.grade.bad{color:#b3261e}
+  /* Notarizaciones */
+  .nz-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .nz-tools select,.nz-tools input{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-raised);color:var(--ink);font:inherit}
+  .nz-tools input{flex:1;min-width:180px}
+  .nz-tools select{max-width:100%}
+  @media (max-width:640px){.nz-tools select,.nz-tools input{flex:1 1 100%;min-width:0}}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+  .chip{border:1px solid var(--line);background:var(--bg-raised);color:var(--ink);border-radius:999px;padding:6px 12px;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer}
+  .chip[aria-pressed="true"]{border-color:var(--coral);background:color-mix(in srgb, var(--coral) 10%, var(--bg-raised))}
+  .chip .n{font-family:var(--font-mono);margin-left:4px}
+  .nz-item{background:var(--bg-raised);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:10px}
+  .nz-item.attn{border-left:4px solid var(--coral)}
+  .nz-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap}
+  .nz-name{font-weight:700;font-size:16px}
+  .nz-date{font-size:12.5px;color:var(--ink-soft);white-space:nowrap}
+  .nz-line{display:flex;gap:6px 14px;flex-wrap:wrap;font-size:14px;margin-top:6px;align-items:center}
+  .nz-line a{color:inherit}
+  .st{display:inline-block;font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
+  .st.ok{color:var(--ok)}.st.bad{color:#b3261e}.st.mid{color:#b07400}.st.off{color:var(--ink-soft)}
+  .wa{display:inline-flex;align-items:center;gap:5px;background:#1a8f5a;color:#fff !important;text-decoration:none;font-weight:700;font-size:13px;padding:5px 10px;border-radius:8px}
+  .nz-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .nz-detail{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px;font-size:13.5px}
+  .tl{list-style:none;margin:6px 0 0;padding:0}
+  .tl li{display:flex;gap:10px;padding:3px 0}
+  .tl time{font-family:var(--font-mono);font-size:12px;color:var(--ink-soft);white-space:nowrap;min-width:9.5em}
+  .nz-live{font-size:13.5px;margin-top:8px;padding:10px;border-radius:8px;background:color-mix(in srgb, var(--coral) 6%, var(--bg-raised))}
+  .nz-live input{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg-raised);color:var(--ink);font-family:var(--font-mono);font-size:12px}
 </style>
 </head>
 <body>
@@ -70,11 +97,26 @@
 
   <div id="panel" style="display:none">
     <div class="tabs" role="tablist">
-      <button class="tab" role="tab" data-tab="resumen" aria-selected="true">Resumen</button>
+      <button class="tab" role="tab" data-tab="notarizaciones" aria-selected="true">Notarizaciones</button>
+      <button class="tab" role="tab" data-tab="resumen" aria-selected="false">Resumen</button>
       <button class="tab" role="tab" data-tab="referidos" aria-selected="false">Referidos</button>
     </div>
 
-    <section id="tab-resumen">
+    <section id="tab-notarizaciones">
+      <div class="nz-tools">
+        <select id="nzScope" aria-label="Qué mostrar">
+          <option value="paid" selected>Pagadas / enviadas al notario</option>
+          <option value="all">Todas con correo (incluye las que no pagaron)</option>
+        </select>
+        <input type="search" id="nzSearch" placeholder="Buscar nombre, correo o teléfono" aria-label="Buscar">
+        <button class="btn btn-outline btn-sm" id="nzSync" title="Vuelve a consultar en Proof las que no han terminado">Actualizar desde Proof</button>
+      </div>
+      <div class="chips" id="nzChips" role="group" aria-label="Filtrar por estado"></div>
+      <div class="adm-msg" id="nzMsg" style="margin:0 0 10px"></div>
+      <div id="nzList"></div>
+    </section>
+
+    <section id="tab-resumen" style="display:none">
       <div class="adm-row" style="margin-bottom:14px">
         <label for="range" class="adm-small" style="font-weight:600">Período</label>
         <select id="range" style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-raised);color:var(--ink);font:inherit">
@@ -202,6 +244,7 @@ const STATUS_LABELS = {
   pagado_square: 'Pagado',
   enviado_a_notario_proof: 'Enviada al notario',
   en_reunion_con_notario: 'En videollamada',
+  intento_fallido: 'Intento fallido (Attempted)',
   en_sesion_con_notario: 'En sesión con notario',
   firmado: 'Firmada',
   notarizacion_completada: 'Completada',
@@ -334,18 +377,185 @@ async function loadReport() {
   } catch (e) { msg($('#reportMsg'), e.message, 'err'); }
 }
 
+// ---------------- Notarizaciones ----------------
+const EVENT_LABELS = {
+  sesion_creada: 'Abrió el formulario',
+  documento_subido: 'Subió su documento',
+  documento_preparado_por_firmaza: 'Firmaza le preparó el documento',
+  identidad_verificada: 'Llenó sus datos de identificación',
+  codigo_referido_aplicado: 'Aplicó un código de referido',
+  pago_square_confirmado: 'Pagó con Square',
+  enviado_a_proof: 'Se envió a Proof',
+  'proof:transaction.created': 'Proof creó la transacción',
+  'proof:transaction.sent_to_signer': 'Proof le mandó el correo',
+  'proof:transaction.meeting.requested': 'Pidió un notario',
+  'proof:transaction.meeting.created': 'Entró a la videollamada',
+  'proof:transaction.meeting.failed': 'La videollamada no se completó (Attempted)',
+  'proof:notary.signer_ready': 'Notario asignado, firmante listo',
+  'proof:transaction.notary.assigned': 'Notario asignado',
+  'proof:transaction.completed': 'Notarización completada',
+  'proof:transaction.released': 'Documentos listos para descargar',
+  'proof:transaction.canceled': 'Cancelada en Proof',
+  'proof:transaction.declined': 'Rechazada por Proof',
+  'proof:transaction.expired': 'Venció en Proof',
+  reembolso_automatico: 'Reembolso hecho',
+  reembolso_en_espera: 'Reembolso en espera: contactar al cliente primero',
+  reembolso_fallido: 'Falló el reembolso automático',
+  reembolso_omitido_sin_payment_id: 'Reembolso no hecho (falta el ID de pago)',
+  comision_referido_ganada: 'Comisión de referido ganada',
+  sincronizado_con_proof: 'Estado actualizado desde Proof',
+  proof_rechazo_telefono: 'Proof no aceptó el teléfono (se envió sin él)',
+  notarize_modo_demo: 'Modo de prueba',
+};
+const FOLLOW_UP = new Set(['intento_fallido', 'notarizacion_rechazada']);
+const NZ_FILTERS = [
+  ['todas', 'Todas', () => true],
+  ['seguimiento', 'Requieren seguimiento', (n) => FOLLOW_UP.has(n.status)],
+  ['proceso', 'En proceso', (n) => !FOLLOW_UP.has(n.status) && n.status !== 'notarizacion_completada'],
+  ['completadas', 'Completadas', (n) => n.status === 'notarizacion_completada'],
+];
+let nzData = [];
+let nzFilter = 'todas';
+const nzOpen = new Set();
+const dt = (iso) => (iso ? new Date(iso).toLocaleString('es-US', { timeZone: 'America/Chicago', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—');
+function statusClass(st) {
+  if (st === 'notarizacion_completada') return 'ok';
+  if (FOLLOW_UP.has(st)) return 'bad';
+  if (['iniciada', 'documento_subido', 'identidad_verificada'].includes(st)) return 'off';
+  return 'mid';
+}
+function nzItem(n) {
+  const pay = n.payment && n.payment.paidAt
+    ? `$${Number(n.payment.amount || 0).toFixed(2)} ${n.payment.mode === 'square' ? 'Square' : esc(n.payment.mode)}${n.payment.refund ? ' · <strong>reembolsado</strong>' : ''}${n.payment.refundPending ? ' · <strong style="color:#b3261e">reembolso en espera</strong>' : ''}`
+    : 'Sin pagar';
+  const canRefund = n.payment && n.payment.canRefund && n.status !== 'notarizacion_completada';
+  const phone = n.phone
+    ? `<a href="tel:${esc(n.phone)}">${esc(n.phoneDisplay || n.phone)}</a>${n.phoneFromProfile ? ' <span class="adm-small">(de su perfil)</span>' : ''}`
+    : '<span class="adm-small">Sin teléfono</span>';
+  const open = nzOpen.has(n.id);
+  return `<div class="nz-item${FOLLOW_UP.has(n.status) ? ' attn' : ''}" data-id="${esc(n.id)}">
+    <div class="nz-head">
+      <div><span class="nz-name">${esc(n.signerName || n.email || 'Sin nombre')}</span> <span class="st ${statusClass(n.status)}">${esc(STATUS_LABELS[n.status] || n.status)}</span></div>
+      <div class="nz-date">${dt(n.createdAt)}</div>
+    </div>
+    <div class="nz-line">
+      ${n.email ? `<a href="mailto:${esc(n.email)}">${esc(n.email)}</a>` : ''}
+      <span>${phone}</span>
+      ${n.whatsapp ? `<a class="wa" href="${esc(n.whatsapp)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+    </div>
+    <div class="nz-line adm-small">
+      <span>Documento: ${n.document ? (n.document.url ? `<a href="${esc(n.document.url)}" target="_blank" rel="noopener">${esc(n.document.name || 'ver')}</a>` : esc(n.document.name)) : '—'}</span>
+      <span>Pago: ${pay}</span>
+      ${n.referralCode ? `<span>Código: ${esc(n.referralCode)}</span>` : ''}
+      ${n.identity && n.identity.idType ? `<span>ID: ${esc(n.identity.idType)}${n.identity.idLast4 ? ' ···' + esc(n.identity.idLast4) : ''}</span>` : ''}
+      ${n.proof && n.proof.detailedStatus ? `<span>Proof: ${esc(n.proof.detailedStatus)}</span>` : ''}
+    </div>
+    <div class="nz-actions">
+      <button class="btn btn-outline btn-sm" data-act="toggle">${open ? 'Ocultar' : 'Ver historial'}</button>
+      ${n.proof && n.proof.portalUrl ? `<a class="btn btn-outline btn-sm" href="${esc(n.proof.portalUrl)}" target="_blank" rel="noopener">Abrir en Proof</a>
+      <button class="btn btn-outline btn-sm" data-act="live">Consultar Proof ahora</button>` : ''}
+      ${canRefund ? `<button class="btn btn-outline btn-sm" data-act="refund" data-amount="${esc(n.payment.amount)}" data-reason="${esc((n.payment.refundPending && n.payment.refundPending.reasonCode) || '')}" style="color:#b3261e">Reembolsar $${Number(n.payment.amount || 0).toFixed(2)}</button>` : ''}
+    </div>
+    <div class="nz-live" data-live style="display:none"></div>
+    ${open ? `<div class="nz-detail"><strong>Historial</strong><ul class="tl">${(n.history || []).slice().reverse().map((h) => `<li><time>${dt(h.at)}</time><span>${esc(EVENT_LABELS[h.event] || h.event)}</span></li>`).join('')}</ul>
+      <div class="adm-small" style="margin-top:6px">Sesión ${esc(n.id)}${n.proof && n.proof.transactionId ? ' · Proof ' + esc(n.proof.transactionId) : ''}</div></div>` : ''}
+  </div>`;
+}
+function renderNotarizations() {
+  const q = $('#nzSearch').value.trim().toLowerCase();
+  const qDigits = q.replace(/\D+/g, '');
+  const matchesSearch = (n) => !q || [n.signerName, n.email].some((v) => String(v || '').toLowerCase().includes(q))
+    || (qDigits.length >= 3 && String(n.phone || '').includes(qDigits));
+  const base = nzData.filter(matchesSearch);
+  $('#nzChips').innerHTML = NZ_FILTERS.map(([key, label, fn]) =>
+    `<button class="chip" data-filter="${key}" aria-pressed="${nzFilter === key}">${label}<span class="n">${base.filter(fn).length}</span></button>`).join('');
+  const fn = (NZ_FILTERS.find((f) => f[0] === nzFilter) || NZ_FILTERS[0])[2];
+  const list = base.filter(fn);
+  $('#nzList').innerHTML = list.length ? list.map(nzItem).join('') : '<p class="adm-small">No hay notarizaciones con este filtro.</p>';
+}
+async function loadNotarizations() {
+  msg($('#nzMsg'), 'Cargando…');
+  try {
+    const d = await adminApi(`/admin/api/notarizations?scope=${encodeURIComponent($('#nzScope').value)}`);
+    nzData = d.notarizations || [];
+    renderNotarizations();
+    msg($('#nzMsg'), '');
+  } catch (e) { msg($('#nzMsg'), e.message, 'err'); }
+}
+$('#nzScope').addEventListener('change', loadNotarizations);
+$('#nzSearch').addEventListener('input', renderNotarizations);
+$('#nzChips').addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-filter]'); if (!b) return;
+  nzFilter = b.dataset.filter; renderNotarizations();
+});
+$('#nzSync').addEventListener('click', async (ev) => {
+  const btn = ev.currentTarget; btn.disabled = true;
+  msg($('#nzMsg'), 'Consultando Proof…');
+  try {
+    const r = await adminApi('/admin/api/notarizations/sync', 'POST');
+    await loadNotarizations();
+    msg($('#nzMsg'), r.proofConfigured === false ? 'Proof no está configurado en el servidor.'
+      : `Listo: revisé ${r.checked} en Proof, ${r.changed} cambiaron de estado.${r.errors && r.errors.length ? ` ${r.errors.length} con error.` : ''}`, r.errors && r.errors.length ? 'err' : 'ok');
+  } catch (e) { msg($('#nzMsg'), e.message, 'err'); }
+  btn.disabled = false;
+});
+$('#nzList').addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-act]'); if (!b) return;
+  const item = b.closest('.nz-item'); const id = item.dataset.id;
+  if (b.dataset.act === 'toggle') {
+    if (nzOpen.has(id)) nzOpen.delete(id); else nzOpen.add(id);
+    renderNotarizations();
+    return;
+  }
+  if (b.dataset.act === 'refund') {
+    const n = nzData.find((x) => x.id === id) || {};
+    const amount = Number(b.dataset.amount || 0).toFixed(2);
+    if (!confirm(`¿Reembolsar $${amount} a ${n.signerName || n.email}?\n\nSe le devuelve a su tarjeta por Square y le llega un correo avisándole. Esto no se puede deshacer.`)) return;
+    b.disabled = true; msg($('#nzMsg'), 'Reembolsando…');
+    try {
+      const r = await adminApi(`/admin/sessions/${encodeURIComponent(id)}/refund`, 'POST', { reasonCode: b.dataset.reason || undefined });
+      const i = nzData.findIndex((x) => x.id === id);
+      if (i >= 0 && r.session) nzData[i] = { ...nzData[i], payment: r.session.payment, history: r.session.history };
+      renderNotarizations();
+      msg($('#nzMsg'), `Reembolso de $${amount} hecho.`, 'ok');
+    } catch (e) { msg($('#nzMsg'), e.message, 'err'); b.disabled = false; }
+    return;
+  }
+  if (b.dataset.act === 'live') {
+    const box = item.querySelector('[data-live]');
+    box.style.display = ''; box.textContent = 'Consultando Proof…';
+    try {
+      const r = await adminApi(`/admin/api/notarizations/${encodeURIComponent(id)}/proof`, 'POST');
+      const i = nzData.findIndex((x) => x.id === id);
+      if (i >= 0 && r.session) nzData[i] = { ...nzData[i], ...r.session, phone: nzData[i].phone || r.session.phone, phoneDisplay: nzData[i].phoneDisplay || r.session.phoneDisplay, whatsapp: nzData[i].whatsapp || r.session.whatsapp };
+      renderNotarizations();
+      const box2 = document.querySelector(`.nz-item[data-id="${CSS.escape(id)}"] [data-live]`);
+      box2.style.display = '';
+      box2.innerHTML = `<div>En Proof: <strong>${esc(r.detailedStatus || r.status || '—')}</strong></div>`
+        + (r.accessLink ? `<div style="margin-top:6px">Enlace del cliente para volver a entrar (mándaselo si perdió el correo):</div>
+          <input readonly value="${esc(r.accessLink)}" onclick="this.select()"><button class="btn btn-outline btn-sm" style="margin-top:6px" data-copy="${esc(r.accessLink)}">Copiar enlace</button>` : '');
+    } catch (e) { box.textContent = e.message; }
+  }
+});
+$('#nzList').addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-copy]'); if (!b) return;
+  try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Copiado ✓'; } catch (_) { /* se puede copiar a mano del campo */ }
+});
+
 async function enter() {
   await loadCodes();
   $('#loginCard').style.display = 'none'; $('#panel').style.display = ''; $('#logoutBtn').style.display = '';
   $('#month').value = previousMonth();
+  loadNotarizations();
   loadReport();
   loadStats();
 }
 
 document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => {
-  document.querySelectorAll('.tab').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
-  $('#tab-resumen').style.display = b.dataset.tab === 'resumen' ? '' : 'none';
-  $('#tab-referidos').style.display = b.dataset.tab === 'referidos' ? '' : 'none';
+  document.querySelectorAll('.tab').forEach((x) => {
+    x.setAttribute('aria-selected', String(x === b));
+    $(`#tab-${x.dataset.tab}`).style.display = x === b ? '' : 'none';
+  });
 }));
 $('#range').addEventListener('change', loadStats);
 $('#reloadStats').addEventListener('click', loadStats);

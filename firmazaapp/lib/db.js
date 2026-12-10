@@ -105,6 +105,8 @@ async function migrate() {
     ALTER TABLE sessions ADD COLUMN IF NOT EXISTS referral JSONB;
     -- Nombre del firmante separado (first/middle/last) para Proof.com.
     ALTER TABLE sessions ADD COLUMN IF NOT EXISTS signer_name_parts JSONB;
+    -- Teléfono / WhatsApp del firmante en formato E.164 (+18165551234). Ver lib/phone.js.
+    ALTER TABLE sessions ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT '';
     CREATE TABLE IF NOT EXISTS referral_codes (
       code TEXT PRIMARY KEY,               -- siempre en MAYÚSCULAS
       influencer_name TEXT NOT NULL,
@@ -166,6 +168,7 @@ function rowToSession(r) {
     history: r.history || [],
     referral: r.referral || null,
     signerNameParts: r.signer_name_parts || null,
+    phone: r.phone || '',
   };
 }
 
@@ -229,8 +232,8 @@ async function getSessionByProofTransactionId(transactionId) {
 // abajo), que serializa el ciclo completo leer-modificar-guardar por sesión.
 async function saveSession(s, client) {
   await query(
-    `INSERT INTO sessions (id, created_at, signer_name, email, language, status, document, identity, payment, signature, notary_id, room_id, proof, history, referral, signer_name_parts)
-     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13::jsonb,$14::jsonb,$15::jsonb,$16::jsonb)
+    `INSERT INTO sessions (id, created_at, signer_name, email, language, status, document, identity, payment, signature, notary_id, room_id, proof, history, referral, signer_name_parts, phone)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13::jsonb,$14::jsonb,$15::jsonb,$16::jsonb,$17)
      ON CONFLICT (id) DO UPDATE SET
        signer_name = EXCLUDED.signer_name,
        email = EXCLUDED.email,
@@ -245,7 +248,8 @@ async function saveSession(s, client) {
        proof = EXCLUDED.proof,
        history = EXCLUDED.history,
        referral = EXCLUDED.referral,
-       signer_name_parts = EXCLUDED.signer_name_parts`,
+       signer_name_parts = EXCLUDED.signer_name_parts,
+       phone = EXCLUDED.phone`,
     [
       s.id,
       s.createdAt || new Date().toISOString(),
@@ -263,6 +267,7 @@ async function saveSession(s, client) {
       JSON.stringify(s.history || []),
       s.referral != null ? JSON.stringify(s.referral) : null,
       s.signerNameParts != null ? JSON.stringify(s.signerNameParts) : null,
+      s.phone || '',
     ],
     client
   );
@@ -310,6 +315,38 @@ async function withSessionLock(id, fn) {
   } finally {
     client.release();
   }
+}
+
+// Panel de administración → Notarizaciones. `scope`:
+//  - 'paid' (por defecto): sesiones pagadas o enviadas a Proof.com.
+//  - 'all': además las que dejaron correo pero no pagaron (para darles
+//    seguimiento), sin las sesiones vacías que solo abrieron /app.
+// Junta el teléfono del perfil del cliente (clients.nucleo.telefono) como
+// respaldo para las sesiones de antes de que /app pidiera teléfono.
+async function listSessionsForAdmin(scope = 'paid', limit = 300) {
+  const where = scope === 'all'
+    ? "s.email <> ''"
+    : "(s.payment->>'paidAt' IS NOT NULL OR s.proof->>'transactionId' IS NOT NULL)";
+  const { rows } = await query(
+    `SELECT s.*, c.nucleo->>'telefono' AS client_phone
+     FROM sessions s LEFT JOIN clients c ON lower(c.email) = lower(s.email) AND s.email <> ''
+     WHERE ${where}
+     ORDER BY s.created_at DESC LIMIT $1`,
+    [Math.min(Math.max(Number(limit) || 300, 1), 1000)]
+  );
+  return rows.map((r) => ({ ...rowToSession(r), clientPhone: r.client_phone || '' }));
+}
+
+// Sesiones con transacción en Proof.com que todavía no terminaron (para
+// sincronizar su estado desde el panel si algún webhook no llegó).
+async function getOpenProofSessions(limit = 50) {
+  const { rows } = await query(
+    `SELECT id, proof FROM sessions
+     WHERE proof->>'transactionId' IS NOT NULL AND status <> 'notarizacion_completada'
+     ORDER BY created_at DESC LIMIT $1`,
+    [limit]
+  );
+  return rows.map((r) => ({ id: r.id, transactionId: r.proof.transactionId }));
 }
 
 // ---------------------------------------------------------------------------
@@ -634,6 +671,8 @@ module.exports = {
   getSessionsByEmail,
   getSessionsByStatuses,
   getSessionByProofTransactionId,
+  listSessionsForAdmin,
+  getOpenProofSessions,
   saveSession,
   withSessionLock,
   getSessionOwnerToken,
