@@ -247,6 +247,17 @@ Misma entrada que el panel de referidos (enlace al correo de `ADMIN_EMAILS`). La
 - **Reembolsos (desde dic 2026):** ya no hay reembolso automático cuando Proof rechaza (`declined`) o vence (`expired`) una notarización pagada. El pago queda *en espera*, llega el aviso por correo y primero se contacta al cliente para resolverlo (reprogramar o volver a entrar). Si no se puede, se reembolsa desde el panel con el botón **Reembolsar** (le llega su correo de reembolso). Los Términos ya dicen "reembolso completo o reprogramación, a tu elección". Para volver al automático: `AUTO_REFUND=true` en Render.
 - `/api/sessions/:id/notarize` ya no crea una segunda transacción en Proof si la sesión ya tiene una que no terminó mal (Proof cobra cada transacción).
 
+## Experiencia del cliente con Proof (cambios de dic 2026)
+
+Motivo: un cliente que habla inglés pagó a las 10:15 PM, recibió todo en español, falló 6 veces la verificación de identidad de Proof durante ~10 horas, dejó una queja en Square ("not explained well up front… no good resources other than the chatbot") y nadie en Firmaza se enteró a tiempo.
+
+- **Idioma de la notarización** (`sessions.language`, `es` | `en`): selector Español / English al inicio de `/app` (`/en` llega con `?lang=en`). Cambia las etiquetas principales de `/app` (atributos `data-en`, clases `l-es` / `l-en`), el asunto y mensaje del correo de Proof y la nota para el notario. No se adivina por el idioma del navegador.
+- **Nota al notario por transacción** (`notary_instructions` de Proof): "prefiere español" o "habla inglés". Si la cuenta de Proof no permite ese campo (403), se envía sin él y queda `proof_rechazo_nota_notario` en el historial.
+- **Paso 2 de `/app`**: ya no pide número de ID ni fecha de nacimiento (no verificaba nada). Ahora explica antes de pagar lo que pide Proof: ID física y vigente (licencia, ID estatal, pasaporte de EE.UU. o de otro país, green card), SSN o ITIN para las preguntas (o "I don't have an SSN or ITIN" + selfie), buena luz; y pide confirmar que tiene la ID.
+- **Ayuda visible** después de pagar y en el correo de Proof: WhatsApp / llamada al (816) 380-9868 (`SUPPORT_PHONE_DISPLAY`) y contacto@firmaza.com, con consejos si falla la foto de la ID.
+- **Avisos tempranos** a `ADMIN_EMAILS`: (1) webhook `transaction.signer.kba_failed` / falla de verificación automática (una vez por sesión); (2) vigilante cada 5 min: pagó y lleva más de `STUCK_ALERT_MINUTES` (30) sin llegar a la videollamada. Al arrancar, el servidor agrega a la suscripción de webhooks de Proof los eventos que falten (`PUT /v2/webhooks/{id}`).
+- El paso de pago avisa que el cobro aparece a nombre de **Richie Tax LLC** (así sale en el recibo de Square). Si se crea una ubicación "Firmaza" en Square y se cambia `SQUARE_LOCATION_ID`, hay que actualizar ese texto en `public/app.html`.
+
 ## Programa de referidos (influencers)
 
 - Cada influencer tiene un código (ej. `MARIA5`). El cliente escribe el código en el paso de pago y recibe **$5 de descuento**; el influencer gana **$5 de comisión**.

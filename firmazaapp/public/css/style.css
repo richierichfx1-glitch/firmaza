@@ -544,3 +544,25 @@ details[open] .nucleo-toggle .chev{transform:rotate(180deg)}
 .card p.help.fz-tip{display:flex;gap:10px;align-items:flex-start;margin:18px 2px 0;font-size:13.5px}
 .card p.help.fz-tip::before{content:"i";flex:0 0 20px;height:20px;border-radius:50%;border:1.5px solid #b9aea6;color:#8a7f78;font-weight:700;font-size:12px;display:grid;place-items:center;font-family:Georgia,serif;font-style:italic}
 @media (max-width:600px){.es-guide{padding:20px 16px}}
+
+/* Idioma de la notarización (es | en) — ver applyUiLanguage en js/app.js */
+.l-en{display:none}
+body.lang-en .l-en{display:revert}
+body.lang-en .l-es{display:none}
+.lang-pick + .note-box{margin-bottom:14px}
+.lang-pick{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:4px 0 14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg-raised)}
+.lang-pick-label{font-size:13.5px;font-weight:600;color:var(--ink-soft)}
+.lang-pick-btns{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+.lang-btn{border:0;background:transparent;color:var(--ink);font:inherit;font-weight:700;font-size:14px;padding:7px 16px;cursor:pointer}
+.lang-btn[aria-pressed="true"]{background:var(--coral);color:#fff}
+/* Paso 2: qué vas a necesitar para la verificación de Proof */
+.ready-list{list-style:none;margin:10px 0 18px;padding:0}
+.ready-list li{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line);font-size:15px;line-height:1.45}
+.ready-list li:last-child{border-bottom:0}
+.field .check-row,.check-row{display:flex;gap:10px;align-items:flex-start;font-weight:600;cursor:pointer}
+.check-row input{width:20px;height:20px;margin-top:2px;flex:none;accent-color:var(--coral)}
+/* Paso 4: ayuda visible después de pagar */
+.help-box{margin-top:18px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--bg-raised)}
+.help-box h3{margin:0 0 6px;font-size:17px}
+.help-box p{margin:0 0 10px;font-size:14.5px;line-height:1.5}
+.help-actions{display:flex;gap:10px;flex-wrap:wrap}

@@ -349,6 +349,22 @@ async function getOpenProofSessions(limit = 50) {
   return rows.map((r) => ({ id: r.id, transactionId: r.proof.transactionId }));
 }
 
+// Notarizaciones enviadas a Proof hace más de `minutes` (y menos de 48 h) que
+// todavía no llegan a la videollamada y a las que no se les ha avisado.
+async function getStuckProofCandidates(minutes = 30) {
+  const { rows } = await query(
+    `SELECT id FROM sessions
+     WHERE status = 'enviado_a_notario_proof'
+       AND proof->>'transactionId' IS NOT NULL
+       AND proof->>'stuckAlertAt' IS NULL
+       AND (proof->>'createdAt')::timestamptz < now() - ($1::int * interval '1 minute')
+       AND (proof->>'createdAt')::timestamptz > now() - interval '48 hours'
+     ORDER BY created_at DESC LIMIT 20`,
+    [minutes]
+  );
+  return rows;
+}
+
 // ---------------------------------------------------------------------------
 // Clientes (cuentas de firmante)
 // ---------------------------------------------------------------------------
@@ -673,6 +689,7 @@ module.exports = {
   getSessionByProofTransactionId,
   listSessionsForAdmin,
   getOpenProofSessions,
+  getStuckProofCandidates,
   saveSession,
   withSessionLock,
   getSessionOwnerToken,

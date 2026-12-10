@@ -383,6 +383,11 @@ const EVENT_LABELS = {
   documento_subido: 'Subió su documento',
   documento_preparado_por_firmaza: 'Firmaza le preparó el documento',
   identidad_verificada: 'Llenó sus datos de identificación',
+  checklist_id_confirmado: 'Confirmó que tiene su ID lista',
+  aviso_sin_avance: 'Aviso: lleva 30+ min sin llegar al notario',
+  proof_rechazo_nota_notario: 'Proof no aceptó la nota para el notario (se envió sin ella)',
+  'proof:transaction.signer.kba_failed': 'Proof: falló las preguntas de seguridad (bloqueado)',
+  'proof:transaction.automated_identity_verification_by_idv_service_failed': 'Proof: falló la verificación de su ID',
   codigo_referido_aplicado: 'Aplicó un código de referido',
   pago_square_confirmado: 'Pagó con Square',
   enviado_a_proof: 'Se envió a Proof',
@@ -410,8 +415,8 @@ const EVENT_LABELS = {
 const FOLLOW_UP = new Set(['intento_fallido', 'notarizacion_rechazada']);
 const NZ_FILTERS = [
   ['todas', 'Todas', () => true],
-  ['seguimiento', 'Requieren seguimiento', (n) => FOLLOW_UP.has(n.status)],
-  ['proceso', 'En proceso', (n) => !FOLLOW_UP.has(n.status) && n.status !== 'notarizacion_completada'],
+  ['seguimiento', 'Requieren seguimiento', (n) => n.needsAttention || FOLLOW_UP.has(n.status)],
+  ['proceso', 'En proceso', (n) => !(n.needsAttention || FOLLOW_UP.has(n.status)) && n.status !== 'notarizacion_completada'],
   ['completadas', 'Completadas', (n) => n.status === 'notarizacion_completada'],
 ];
 let nzData = [];
@@ -433,9 +438,10 @@ function nzItem(n) {
     ? `<a href="tel:${esc(n.phone)}">${esc(n.phoneDisplay || n.phone)}</a>${n.phoneFromProfile ? ' <span class="adm-small">(de su perfil)</span>' : ''}`
     : '<span class="adm-small">Sin teléfono</span>';
   const open = nzOpen.has(n.id);
-  return `<div class="nz-item${FOLLOW_UP.has(n.status) ? ' attn' : ''}" data-id="${esc(n.id)}">
+  const attn = n.needsAttention || FOLLOW_UP.has(n.status);
+  return `<div class="nz-item${attn ? ' attn' : ''}" data-id="${esc(n.id)}">
     <div class="nz-head">
-      <div><span class="nz-name">${esc(n.signerName || n.email || 'Sin nombre')}</span> <span class="st ${statusClass(n.status)}">${esc(STATUS_LABELS[n.status] || n.status)}</span></div>
+      <div><span class="nz-name">${esc(n.signerName || n.email || 'Sin nombre')}</span> <span class="st ${statusClass(n.status)}">${esc(STATUS_LABELS[n.status] || n.status)}</span>${n.language === 'en' ? ' <span class="st off">English</span>' : ''}</div>
       <div class="nz-date">${dt(n.createdAt)}</div>
     </div>
     <div class="nz-line">
@@ -443,6 +449,7 @@ function nzItem(n) {
       <span>${phone}</span>
       ${n.whatsapp ? `<a class="wa" href="${esc(n.whatsapp)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
     </div>
+    ${n.attentionReason ? `<div class="nz-line" style="color:#b3261e;font-weight:600">${esc(n.attentionReason)}</div>` : ''}
     <div class="nz-line adm-small">
       <span>Documento: ${n.document ? (n.document.url ? `<a href="${esc(n.document.url)}" target="_blank" rel="noopener">${esc(n.document.name || 'ver')}</a>` : esc(n.document.name)) : '—'}</span>
       <span>Pago: ${pay}</span>
