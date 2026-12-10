@@ -256,7 +256,7 @@ Motivo: un cliente que habla inglés pagó a las 10:15 PM, recibió todo en espa
 - **Paso 2 de `/app`**: ya no pide número de ID ni fecha de nacimiento (no verificaba nada). Ahora explica antes de pagar lo que pide Proof: ID física y vigente (licencia, ID estatal, pasaporte de EE.UU. o de otro país, green card), SSN o ITIN para las preguntas (o "I don't have an SSN or ITIN" + selfie), buena luz; y pide confirmar que tiene la ID.
 - **Ayuda visible** después de pagar y en el correo de Proof: WhatsApp / llamada al (816) 380-9868 (`SUPPORT_PHONE_DISPLAY`) y contacto@firmaza.com, con consejos si falla la foto de la ID.
 - **Avisos tempranos** a `ADMIN_EMAILS`: (1) webhook `transaction.signer.kba_failed` / falla de verificación automática (una vez por sesión); (2) vigilante cada 5 min: pagó y lleva más de `STUCK_ALERT_MINUTES` (30) sin llegar a la videollamada. Al arrancar, el servidor agrega a la suscripción de webhooks de Proof los eventos que falten (`PUT /v2/webhooks/{id}`).
-- El paso de pago avisa que el cobro aparece a nombre de **Richie Tax LLC** (así sale en el recibo de Square). Si se crea una ubicación "Firmaza" en Square y se cambia `SQUARE_LOCATION_ID`, hay que actualizar ese texto en `public/app.html`.
+- **Square:** desde dic 2026 los cobros de Firmaza usan su propia ubicación de Square, **"Firmaza"** (`SQUARE_LOCATION_ID` en Render), así el recibo y el estado de cuenta dicen Firmaza y no Richie Tax LLC. Deposita a la misma cuenta de banco que antes, con la etiqueta de transferencia `FRMZA`. Los pagos anteriores quedaron en la ubicación de Richie Tax; sus reembolsos siguen funcionando igual (van por ID de pago). El paso de pago de `/app` avisa que el cobro aparece a nombre de Firmaza.
 
 ## Programa de referidos (influencers)
 
